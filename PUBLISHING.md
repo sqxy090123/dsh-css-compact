@@ -4,7 +4,7 @@ GitHub 仓库：<https://github.com/sqxy090123/dsh-css-compact>
 
 npm 包名：`dsh-css-compact`
 
-> 当前状态：代码与文档已按评审意见更新（仅保留 `find_block_before`、无提示词注入、查询有行数上限），版本号见 `package.json`。发布工作流已改为 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
+> 当前状态：`dsh-css-compact@0.2.0` 已于 2026-12-29 发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>）。代码按评审意见更新（仅保留 `find_block_before`、无提示词注入、查询有行数上限）。发布工作流已改为 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
 
 ## 发布前检查
 
