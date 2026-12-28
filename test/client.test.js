@@ -181,26 +181,12 @@ function makeNodes() {
     ['k-assistant', {
       kind: 'assistant-step',
       anchorSeq: 2,
-      data: {
-        blocks: [
-          { kind: 'text', text: 'assistant reply' },
-          { kind: 'tool-call', name: 'read_file', argsRaw: '{"path":"README.md"}' },
-        ],
-      },
+      data: { blocks: [{ kind: 'text', text: 'assistant reply' }] },
     }],
     ['k-tool', {
       kind: 'tool-call',
       anchorSeq: 3,
-      data: {
-        root: {
-          kind: 'tool-result',
-          name: 'read_file',
-          argsRaw: '{"path":"README.md"}',
-          content: [{ type: 'text', text: 'tool output' }],
-          isError: false,
-          subCalls: [],
-        },
-      },
+      data: { root: { kind: 'tool-result', name: 'read_file', content: [], isError: false, subCalls: [] } },
     }],
     ['k-system', {
       kind: 'system-prompt',
@@ -243,12 +229,12 @@ function renderBlock(component, definition, uuid, shadowedSeqs, options = {}) {
   })
 }
 
-function headerOf(tree) {
-  return tree.children[1].children[0]
+function blockOf(tree) {
+  return tree.children[1]
 }
 
-function panelOf(tree) {
-  return tree.children[1].children[1]
+function headerOf(tree) {
+  return blockOf(tree).children[0]
 }
 
 function styleOf(tree) {
@@ -262,7 +248,7 @@ test('registers the Chat block definition and renderer', () => {
   assert.equal(typeof definition.match, 'function')
 })
 
-test('renders block metadata and CSS hiding selectors for shadowed nodes only', () => {
+test('places the block header before its first native row and hides the range while closed', () => {
   const uuid = randomUUID()
   const { definition, component } = createHarness()
   const node = buildNode(uuid, [1, 2, 3], definition)
@@ -270,6 +256,7 @@ test('renders block metadata and CSS hiding selectors for shadowed nodes only', 
   assert.equal(node.data.round, undefined)
   assert.equal(node.data.used_token, 50)
   assert.deepEqual(node.data.shadowedSeqs, [1, 2, 3])
+  assert.ok(node.anchorSeq < 1, `anchor ${node.anchorSeq} must precede the first shadowed row`)
 
   const tree = renderBlock(component, definition, uuid, [1, 2, 3], { node })
   const style = styleOf(tree)
@@ -279,25 +266,16 @@ test('renders block metadata and CSS hiding selectors for shadowed nodes only', 
   assert.doesNotMatch(style, /k-outside/)
   assert.doesNotMatch(style, /k-old-block/)
   assert.match(style, /display:none!important/)
+  assert.doesNotMatch(style, /content-visibility:auto/)
   const header = headerOf(tree)
   assert.equal(header.props['aria-expanded'], false)
-  assert.equal(header.props['aria-controls'], `css-compact-drawer-${uuid}`)
-  assert.equal(panelOf(tree), null)
-  assert.equal(tree.children[1].props['data-css-compact-block'], uuid)
-  assert.equal(tree.children[1].props['data-css-compact-open'], 'false')
+  assert.equal(blockOf(tree).props['data-css-compact-open'], 'false')
+  assert.equal(blockOf(tree).children.length, 1)
   assert.equal(JSON.stringify(tree).includes(uuid), true)
   assert.equal(JSON.stringify(tree).includes('50'), true)
 })
 
-test('emits no hide rule when a block has no shadowed nodes', () => {
-  const uuid = randomUUID()
-  const { definition, component } = createHarness()
-  const tree = renderBlock(component, definition, uuid, [], { nodes: new Map() })
-  assert.doesNotMatch(styleOf(tree), /display:none/)
-  assert.equal(headerOf(tree).props['aria-expanded'], false)
-})
-
-test('clicking a block opens its drawer and renders the original message details', () => {
+test('opening a block reveals native Chat rows with off-screen rendering skipped', () => {
   const uuid = randomUUID()
   const { definition, component } = createHarness()
   let tree = renderBlock(component, definition, uuid, [1, 2, 3])
@@ -310,27 +288,25 @@ test('clicking a block opens its drawer and renders the original message details
   assert.match(header.props['aria-label'], new RegExp(uuid))
   assert.match(header.props['aria-label'], /2 rounds/)
   assert.match(header.props['aria-label'], /50 tokens/)
-  const panel = panelOf(tree)
-  assert.equal(panel.type, 'div')
-  assert.equal(panel.props.role, 'region')
-  assert.equal(panel.props['data-css-compact-drawer'], uuid)
-  assert.equal(panel.props.tabIndex, 0)
-  const closeButton = panel.children[0].children[1]
-  assert.equal(closeButton.props.className, 'css-compact-close')
-  const details = JSON.stringify(panel)
-  assert.match(details, /hello from user/)
-  assert.match(details, /assistant reply/)
-  assert.match(details, /read_file/)
-  assert.match(details, /tool output/)
-  assert.doesNotMatch(details, /outside block/)
-  // The original Chat nodes stay hidden; details are rendered only inside the drawer.
-  assert.match(styleOf(tree), /\[data-chat-node-key="k-user"\]/)
-  assert.match(styleOf(tree), /display:none!important/)
+  assert.equal(blockOf(tree).props['data-css-compact-open'], 'true')
+  assert.equal(blockOf(tree).children.length, 1)
 
-  closeButton.props.onClick()
+  const style = styleOf(tree)
+  assert.doesNotMatch(style, /display:none!important/)
+  const contentRule = style.split('\n')[0]
+  assert.match(contentRule, /content-visibility:auto;contain-intrinsic-size:auto 120px/)
+  assert.match(contentRule, /k-user/)
+  assert.match(contentRule, /k-assistant/)
+  assert.match(contentRule, /k-tool/)
+  assert.doesNotMatch(contentRule, /k-system/)
+  assert.doesNotMatch(contentRule, /k-outside/)
+  assert.doesNotMatch(contentRule, /k-old-block/)
+
+  headerOf(tree).props.onClick()
   tree = renderBlock(component, definition, uuid, [1, 2, 3])
   assert.equal(headerOf(tree).props['aria-expanded'], false)
-  assert.equal(panelOf(tree), null)
+  assert.match(styleOf(tree), /display:none!important/)
+  assert.doesNotMatch(styleOf(tree), /content-visibility:auto/)
 })
 
 test('default limit allows one open drawer and a new one closes the oldest', () => {
@@ -350,8 +326,9 @@ test('default limit allows one open drawer and a new one closes the oldest', () 
   headerOf(trees.b).props.onClick()
   trees = renderAll()
   assert.equal(headerOf(trees.a).props['aria-expanded'], false)
-  assert.equal(panelOf(trees.a), null)
+  assert.match(styleOf(trees.a), /display:none!important/)
   assert.equal(headerOf(trees.b).props['aria-expanded'], true)
+  assert.match(styleOf(trees.b), /content-visibility:auto/)
 })
 
 test('maxOpenDrawers uses FIFO eviction when opening past the limit', () => {
@@ -373,20 +350,43 @@ test('maxOpenDrawers uses FIFO eviction when opening past the limit', () => {
   assert.equal(headerOf(trees.a).props['aria-expanded'], true)
   assert.equal(headerOf(trees.b).props['aria-expanded'], true)
   assert.notEqual(headerOf(trees.a).props['aria-label'], headerOf(trees.b).props['aria-label'])
-  assert.match(headerOf(trees.a).props['aria-label'], new RegExp(a))
-  assert.match(headerOf(trees.b).props['aria-label'], new RegExp(b))
 
   headerOf(trees.c).props.onClick()
   trees = renderAll()
   assert.equal(headerOf(trees.a).props['aria-expanded'], false)
   assert.equal(headerOf(trees.b).props['aria-expanded'], true)
   assert.equal(headerOf(trees.c).props['aria-expanded'], true)
-  assert.equal(panelOf(trees.a), null)
-  assert.notEqual(panelOf(trees.b), null)
-  assert.notEqual(panelOf(trees.c), null)
+  assert.match(styleOf(trees.b), /content-visibility:auto/)
+  assert.match(styleOf(trees.c), /content-visibility:auto/)
 })
 
-test('an opened drawer closes when the whole block leaves the viewport', () => {
+test('an overlapping closed block keeps the open drawer native rows visible', () => {
+  const { definition, component } = createHarness(configRefs())
+  const a = randomUUID()
+  const b = randomUUID()
+  const nodes = makeNodes()
+  nodes.set('block-a', { kind: 'css-compact-block', anchorSeq: 0.9, data: { uuid: a, shadowedSeqs: [1, 2] } })
+  nodes.set('block-b', { kind: 'css-compact-block', anchorSeq: 1.9, data: { uuid: b, shadowedSeqs: [2, 3] } })
+  const renderAll = () => ({
+    a: renderBlock(component, definition, a, [1, 2], { nodes, sessionId: 's' }),
+    b: renderBlock(component, definition, b, [2, 3], { nodes, sessionId: 's' }),
+  })
+  let trees = renderAll()
+  headerOf(trees.b).props.onClick()
+  trees = renderAll()
+  assert.equal(headerOf(trees.b).props['aria-expanded'], true)
+  assert.equal(headerOf(trees.a).props['aria-expanded'], false)
+  // A is closed, but row 2 belongs to B's open range and must stay visible.
+  const closedRule = styleOf(trees.a).split('\n').find(line => line.includes('display:none!important')) ?? ''
+  assert.match(closedRule, /k-user/)
+  assert.doesNotMatch(closedRule, /k-assistant/)
+  const openRule = styleOf(trees.b).split('\n')[0]
+  assert.match(openRule, /k-assistant/)
+  assert.match(openRule, /k-tool/)
+  assert.match(openRule, /content-visibility:auto/)
+})
+
+test('an opened drawer closes when the header and native rows leave the viewport', () => {
   observers.length = 0
   const uuid = randomUUID()
   const { definition, component } = createHarness(configRefs({ closeOnLeaveViewport: true }))
@@ -402,7 +402,6 @@ test('an opened drawer closes when the whole block leaves the viewport', () => {
   observer.emit(false)
   tree = renderBlock(component, definition, uuid, [1])
   assert.equal(headerOf(tree).props['aria-expanded'], false)
-  assert.equal(panelOf(tree), null)
 })
 
 test('closeOnLeaveViewport can be disabled', () => {
@@ -416,14 +415,15 @@ test('closeOnLeaveViewport can be disabled', () => {
   assert.equal(observers.length, 0)
 })
 
-test('renders system-prompt text details', () => {
+test('a system-prompt row is included in the native reveal range', () => {
   const uuid = randomUUID()
   const { definition, component } = createHarness()
   let tree = renderBlock(component, definition, uuid, [4])
   headerOf(tree).props.onClick()
   tree = renderBlock(component, definition, uuid, [4])
-  const details = JSON.stringify(panelOf(tree))
-  assert.match(details, /system prompt detail/)
+  const contentRule = styleOf(tree).split('\n')[0]
+  assert.match(contentRule, /k-system/)
+  assert.match(contentRule, /content-visibility:auto/)
 })
 
 test('live maxOpenDrawers changes trim the oldest open drawer', () => {

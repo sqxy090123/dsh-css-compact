@@ -15,49 +15,17 @@ window.__ModuleLoader__.load({
         label: 'Compacted conversation',
         expand: 'Expand compacted conversation',
         collapse: 'Collapse compacted conversation',
-        details: 'Conversation inside this block',
-        emptyDetails: 'The original messages for this block are not loaded in this view.',
-        noDetails: 'No details',
-        closeDrawer: 'Collapse',
-        image: '[image]',
-        file: '[file: {name}]',
-        attachment: 'attachment',
         round: '{count} rounds',
         tokens: '{count} tokens',
         uuid: 'UUID',
-        reasoning: 'Reasoning',
-        toolCall: 'Tool call',
-        error: 'Error',
-        'role.user': 'You',
-        'role.assistant': 'Assistant',
-        'role.tool': 'Tool',
-        'role.context': 'Context',
-        'role.error': 'Error',
-        'role.other': 'Detail',
       },
       zh: {
         label: '已压缩对话',
         expand: '展开已压缩对话',
         collapse: '收起已压缩对话',
-        details: '此块内的对话细节',
-        emptyDetails: '当前视图尚未加载此块内的原始消息。',
-        noDetails: '无细节',
-        closeDrawer: '收起',
-        image: '[图片]',
-        file: '[文件：{name}]',
-        attachment: '附件',
         round: '{count} 轮',
         tokens: '{count} tokens',
         uuid: 'UUID',
-        reasoning: '推理',
-        toolCall: '工具调用',
-        error: '错误',
-        'role.user': '你',
-        'role.assistant': '助手',
-        'role.tool': '工具',
-        'role.context': '上下文',
-        'role.error': '错误',
-        'role.other': '细节',
       },
     }
 
@@ -264,6 +232,13 @@ window.__ModuleLoader__.load({
         const shadowedSeqs = Array.isArray(data.shadowedSeqs)
           ? data.shadowedSeqs.filter(seq => Number.isSafeInteger(seq) && seq >= 0)
           : []
+        let firstShadowed = Number.POSITIVE_INFINITY
+        for (const seq of shadowedSeqs) {
+          if (seq < firstShadowed) firstShadowed = seq
+        }
+        // A fractional anchor (like DSH's synthetic Chat rows) places the
+        // drawer header just before the first native row it reveals.
+        const anchorSeq = Number.isFinite(firstShadowed) ? firstShadowed - 0.1 : summary.seq
         const location = context.start?.location
           ?? context.matches?.[0]?.location
           ?? { kind: 'unresolved' }
@@ -272,7 +247,7 @@ window.__ModuleLoader__.load({
           kind: NODE_KIND,
           id: context.id,
           target: 'chat',
-          anchorSeq: summary.seq,
+          anchorSeq,
           location,
           visibility: 'visible',
           data: {
@@ -307,7 +282,11 @@ window.__ModuleLoader__.load({
       return min === Number.POSITIVE_INFINITY ? null : { min, max }
     }
 
-    function computeHiddenKeys(order, nodes, shadowedSeqs) {
+    function inRange(seq, range) {
+      return range !== null && seq >= range.min && seq <= range.max
+    }
+
+    function computeHiddenKeys(order, nodes, shadowedSeqs, openRanges = []) {
       if (!Array.isArray(order) || nodes === undefined) return []
       const range = shadowedRange(shadowedSeqs)
       if (range === null) return []
@@ -317,13 +296,17 @@ window.__ModuleLoader__.load({
         if (node === undefined) continue
         // Keep older <block> rows visible so repeated compactions form a stack.
         if (node.kind === NODE_KIND || node.visibility === 'hidden') continue
-        if (node.anchorSeq >= range.min && node.anchorSeq <= range.max) hidden.push(key)
+        if (!inRange(node.anchorSeq, range)) continue
+        // An open drawer keeps its native rows visible even when another
+        // closed block's numeric span overlaps them.
+        if (openRanges.some(open => inRange(node.anchorSeq, open))) continue
+        hidden.push(key)
       }
       return hidden
     }
 
-    /** Return the loaded Chat nodes that belong to a block, in transcript order. */
-    function collectBlockNodes(order, nodes, shadowedSeqs) {
+    /** Return the loaded Chat node keys that belong to a block, in transcript order. */
+    function collectBlockKeys(order, nodes, shadowedSeqs) {
       if (!Array.isArray(order) || nodes === undefined) return []
       const range = shadowedRange(shadowedSeqs)
       if (range === null) return []
@@ -331,197 +314,23 @@ window.__ModuleLoader__.load({
       for (const key of order) {
         const node = nodes.get(key)
         if (node === undefined || node.kind === NODE_KIND || node.visibility === 'hidden') continue
-        if (node.kind === 'turn-process' || node.kind === 'turn-tail') continue
-        if (node.anchorSeq >= range.min && node.anchorSeq <= range.max) result.push(node)
+        if (inRange(node.anchorSeq, range)) result.push(key)
       }
       return result
     }
 
-    function truncateText(text, max = 4000) {
-      const value = String(text ?? '')
-      return value.length > max ? `${value.slice(0, max)}\n…` : value
-    }
-
-    function prettyJson(value) {
-      try {
-        const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
-        return truncateText(text ?? '')
-      } catch {
-        return String(value)
+    /** Numeric spans of every currently open drawer in this conversation. */
+    function rangesOfOpenBlocks(order, nodes, openOrder) {
+      if (!Array.isArray(order) || nodes === undefined || !Array.isArray(openOrder) || openOrder.length === 0) return []
+      const wanted = new Set(openOrder)
+      const ranges = []
+      for (const key of order) {
+        const node = nodes.get(key)
+        if (node === undefined || node.kind !== NODE_KIND || !wanted.has(node.data?.uuid)) continue
+        const range = shadowedRange(node.data?.shadowedSeqs)
+        if (range !== null) ranges.push(range)
       }
-    }
-
-    function textStyle(extra) {
-      return {
-        color: 'var(--dsw-alias-label-primary)',
-        fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
-        lineHeight: '20px',
-        whiteSpace: 'pre-wrap',
-        overflowWrap: 'anywhere',
-        ...extra,
-      }
-    }
-
-    function codeStyle() {
-      return {
-        margin: 0,
-        padding: '8px',
-        borderRadius: 'var(--dsw-radius-sm, 6px)',
-        background: 'var(--dsw-alias-bg-layer-2)',
-        color: 'var(--dsw-alias-label-secondary)',
-        fontFamily: 'var(--ds-font-family-code)',
-        fontSize: '12px',
-        lineHeight: '18px',
-        whiteSpace: 'pre-wrap',
-        overflowWrap: 'anywhere',
-        maxHeight: '240px',
-        overflow: 'auto',
-      }
-    }
-
-    function renderContentList(blocks, t, keyPrefix) {
-      if (!Array.isArray(blocks)) return []
-      const out = []
-      blocks.forEach((block, index) => {
-        if (block === null || block === undefined) return
-        if (typeof block === 'string') {
-          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle() }, block))
-          return
-        }
-        const type = block.type ?? block.kind
-        if (type === 'text') {
-          const text = typeof block.text === 'string' ? truncateText(block.text, 20000) : ''
-          if (text !== '') out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle() }, text))
-          return
-        }
-        if (type === 'reasoning') {
-          const text = typeof block.text === 'string' ? truncateText(block.text, 20000) : ''
-          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) },
-            h('span', { style: { fontWeight: 600 } }, `${safeT(t, 'reasoning')}: `),
-            text))
-          return
-        }
-        if (type === 'tool-call') {
-          const text = [block.name, block.argsRaw ?? block.arguments].filter(Boolean).join('\n')
-          out.push(h('pre', { key: `${keyPrefix}-${index}`, style: codeStyle() }, text || safeT(t, 'toolCall')))
-          return
-        }
-        if (type === 'image') {
-          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, safeT(t, 'image')))
-          return
-        }
-        if (type === 'file') {
-          const name = block.attachment?.name ?? block.name ?? safeT(t, 'attachment')
-          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, safeT(t, 'file', { name })))
-          return
-        }
-        out.push(h('pre', { key: `${keyPrefix}-${index}`, style: codeStyle() }, prettyJson(block)))
-      })
-      return out
-    }
-
-    function renderToolRoot(root, t, keyPrefix) {
-      if (root === null || typeof root !== 'object') return []
-      const out = []
-      const name = typeof root.name === 'string' && root.name !== '' ? root.name : safeT(t, 'toolCall')
-      const isResult = root.kind === 'tool-result'
-      const status = isResult ? (root.isError ? safeT(t, 'error') : '') : ''
-      out.push(h('div', {
-        key: `${keyPrefix}-head`,
-        style: textStyle({ fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }),
-      }, [name, status].filter(Boolean).join(' · ')))
-      let args = root.argsRaw ?? root.call?.argsRaw
-      if ((args === undefined || args === '') && root.args !== null && typeof root.args === 'object') {
-        if (Array.isArray(root.args.chunks)) args = root.args.chunks.join('')
-        else if (root.args.object !== null && typeof root.args.object === 'object') {
-          try { args = JSON.stringify(root.args.object, null, 2) } catch { args = '' }
-        }
-      }
-      if (typeof args === 'string' && args !== '') {
-        out.push(h('pre', { key: `${keyPrefix}-args`, style: codeStyle() }, truncateText(args)))
-      }
-      if (isResult) {
-        out.push(...renderContentList(root.content, t, `${keyPrefix}-content`))
-        if (root.isError && root.error?.reason) {
-          out.push(h('div', { key: `${keyPrefix}-error`, style: textStyle({ color: 'var(--dsw-alias-state-error-primary)' }) }, String(root.error.reason)))
-        }
-      }
-      if (Array.isArray(root.subCalls)) {
-        root.subCalls.forEach((sub, index) => {
-          out.push(...renderToolRoot(sub, t, `${keyPrefix}-sub-${index}`))
-        })
-      }
-      return out
-    }
-
-    function renderNodeDetail(node, index, t) {
-      const data = node?.data !== null && typeof node?.data === 'object' ? node.data : {}
-      let role = 'other'
-      let body = []
-      switch (node?.kind) {
-        case 'user':
-        case 'steering':
-          role = 'user'
-          body = renderContentList(data.content, t, `node-${index}`)
-          break
-        case 'assistant-step':
-          role = 'assistant'
-          body = renderContentList(data.blocks, t, `node-${index}`)
-          break
-        case 'context':
-        case 'turn-trigger':
-          role = 'context'
-          body = renderContentList(data.content ?? data.message?.content, t, `node-${index}`)
-          break
-        case 'system-prompt':
-          role = 'context'
-          body = typeof data.text === 'string'
-            ? [h('div', { key: `node-${index}-text`, style: textStyle() }, truncateText(data.text, 20000))]
-            : renderContentList(data.message?.content, t, `node-${index}`)
-          break
-        case 'tool-call':
-          role = 'tool'
-          body = renderToolRoot(data.root, t, `node-${index}`)
-          break
-        case 'turn-error':
-          role = 'error'
-          body = [h('div', { key: `node-${index}-message`, style: textStyle() }, String(data.message || data.code || safeT(t, 'error')))]
-          break
-        case 'command':
-        case 'command-input': {
-          role = 'context'
-          const text = [data.name, data.args].filter(value => typeof value === 'string' && value !== '').join(' ')
-          body = [h('pre', { key: `node-${index}-command`, style: codeStyle() }, text || prettyJson(data))]
-          break
-        }
-        case 'compaction':
-        case 'manual-compaction':
-          role = 'context'
-          body = [h('div', { key: `node-${index}-compaction`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, prettyJson(data))]
-          break
-        default:
-          body = [h('pre', { key: `node-${index}-raw`, style: codeStyle() }, prettyJson(data))]
-          break
-      }
-      if (body.length === 0) {
-        body = [h('div', { key: `node-${index}-empty`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, safeT(t, 'noDetails'))]
-      }
-      return h('div', {
-        key: `detail-${index}`,
-        'data-css-compact-detail': node?.kind ?? 'unknown',
-        style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 },
-      },
-      h('div', {
-        style: {
-          color: 'var(--dsw-alias-label-secondary)',
-          fontSize: '11px',
-          lineHeight: '16px',
-          fontWeight: 600,
-          letterSpacing: '0.04em',
-          textTransform: 'uppercase',
-        },
-      }, safeT(t, `role.${role}`)),
-      ...body)
+      return ranges
     }
 
     function formatTime(value) {
@@ -623,40 +432,62 @@ window.__ModuleLoader__.load({
         ))
         const order = useChat(snapshotValue => snapshotValue.order)
         const nodes = useChat(snapshotValue => snapshotValue.nodes)
-        const hiddenKeys = computeHiddenKeys(order, nodes, data.shadowedSeqs)
-        const selector = hiddenKeys
+        const openRanges = rangesOfOpenBlocks(order, nodes, snapshot.openOrder)
+        if (open) {
+          const currentRange = shadowedRange(data.shadowedSeqs)
+          if (currentRange !== null) openRanges.push(currentRange)
+        }
+        const hiddenKeys = computeHiddenKeys(order, nodes, data.shadowedSeqs, openRanges)
+        const contentKeys = open ? collectBlockKeys(order, nodes, data.shadowedSeqs) : []
+        const hideSelector = hiddenKeys
+          .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
+          .join(',')
+        const contentSelector = contentKeys
           .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
           .join(',')
         const blockSelector = `[data-css-compact-block="${escapeAttribute(uuid)}"]`
         const styleText = [
-          selector === '' ? '' : `${selector}{display:none!important}`,
+          hideSelector === '' ? '' : `${hideSelector}{display:none!important}`,
+          // Open drawers reuse the native Chat renderers. Only rows near the
+          // viewport are laid out and painted; off-screen rows stay skipped.
+          contentSelector === '' ? '' : `${contentSelector}{content-visibility:auto;contain-intrinsic-size:auto 120px}`,
           `${blockSelector} .css-compact-header:hover{background:var(--dsw-alias-bg-layer-2)}`,
           `${blockSelector} .css-compact-header:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
           `${blockSelector} .css-compact-header:active{background:var(--dsw-alias-bg-layer-2)}`,
-          `${blockSelector} .css-compact-close:hover{background:var(--dsw-alias-bg-layer-2)}`,
-          `${blockSelector} .css-compact-close:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}`,
-          `${blockSelector} [data-css-compact-drawer]:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
         ].filter(Boolean).join('\n')
 
         const blockRef = React.useRef(null)
+        const contentSignature = contentKeys.join('\u0000')
         React.useEffect(() => {
           if (!open || !snapshot.closeOnLeaveViewport) return undefined
-          const element = blockRef.current
-          if (element === null || typeof IntersectionObserver !== 'function') return undefined
+          const header = blockRef.current
+          if (header === null || typeof IntersectionObserver !== 'function') return undefined
+          const targets = [header]
+          if (typeof header.closest === 'function') {
+            const root = header.closest('[data-conversation-scroll]') ?? header.ownerDocument ?? document
+            for (const key of contentKeys) {
+              const element = root.querySelector(`[data-chat-node-key="${escapeAttribute(key)}"]`)
+              if (element !== null && element !== undefined) targets.push(element)
+            }
+          }
+          const visible = new Set()
           let disposed = false
           const observer = new IntersectionObserver((entries) => {
             if (disposed) return
-            const entry = entries[entries.length - 1]
-            if (entry !== undefined && !entry.isIntersecting) {
-              controller.close(sessionKey, uuid)
+            for (const entry of entries) {
+              if (entry.isIntersecting) visible.add(entry.target)
+              else visible.delete(entry.target)
             }
+            // Close only after the header and every revealed native row are
+            // outside the viewport, so content does not vanish while being read.
+            if (visible.size === 0) controller.close(sessionKey, uuid)
           }, { threshold: 0 })
-          observer.observe(element)
+          for (const target of targets) observer.observe(target)
           return () => {
             disposed = true
             observer.disconnect()
           }
-        }, [open, snapshot.closeOnLeaveViewport, controller, sessionKey, uuid])
+        }, [open, snapshot.closeOnLeaveViewport, controller, sessionKey, uuid, contentSignature])
 
         React.useEffect(() => () => {
           controller.close(sessionKey, uuid)
@@ -673,10 +504,6 @@ window.__ModuleLoader__.load({
           safeT(t, 'tokens', { count: usedToken }),
           `UUID ${String(uuid ?? '')}`,
         ].join(', ')
-        const reactId = typeof React.useId === 'function' ? React.useId() : null
-        const panelId = reactId === null
-          ? `css-compact-drawer-${String(uuid ?? '').replace(/[^a-zA-Z0-9_-]/g, '-')}`
-          : `css-compact-drawer-${String(reactId).replace(/[^a-zA-Z0-9_-]/g, '')}`
         const fieldStyle = {
           color: 'var(--dsw-alias-label-secondary)',
           fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
@@ -695,7 +522,6 @@ window.__ModuleLoader__.load({
           type: 'button',
           'data-css-compact-header': uuid,
           'aria-expanded': open,
-          'aria-controls': panelId,
           'aria-label': headerAriaLabel,
           onClick: () => controller.toggle(sessionKey, uuid),
           className: 'css-compact-header',
@@ -759,66 +585,6 @@ window.__ModuleLoader__.load({
           },
         }, h(ChevronIcon, { open })))
 
-        const details = open ? collectBlockNodes(order, nodes, data.shadowedSeqs) : []
-        const panelHeader = h('div', {
-          style: {
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-          },
-        },
-        h('span', {
-          style: {
-            color: 'var(--dsw-alias-label-secondary)',
-            fontSize: '12px',
-            lineHeight: '18px',
-            fontWeight: 600,
-          },
-        }, safeT(t, 'details')),
-        h('button', {
-          type: 'button',
-          className: 'css-compact-close',
-          'aria-label': safeT(t, 'collapse'),
-          onClick: () => controller.close(sessionKey, uuid),
-          style: {
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '2px 8px',
-            border: '1px solid var(--dsw-alias-border-l1)',
-            borderRadius: 'var(--dsw-radius-sm, 6px)',
-            background: 'transparent',
-            color: 'var(--dsw-alias-label-secondary)',
-            font: 'inherit',
-            fontSize: '12px',
-            lineHeight: '18px',
-            cursor: 'pointer',
-          },
-        }, safeT(t, 'closeDrawer')))
-        const panel = open ? h('div', {
-          id: panelId,
-          role: 'region',
-          'aria-label': safeT(t, 'details'),
-          'data-css-compact-drawer': uuid,
-          tabIndex: 0,
-          style: {
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-            maxHeight: '60vh',
-            overflowY: 'auto',
-            overscrollBehavior: 'contain',
-            padding: '10px 12px 12px',
-            borderTop: '1px solid var(--dsw-alias-border-l1)',
-            background: 'var(--dsw-alias-bg-base)',
-          },
-        }, panelHeader, details.length > 0
-          ? details.map((detailNode, index) => renderNodeDetail(detailNode, index, t))
-          : h('div', {
-            style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }),
-          }, safeT(t, 'emptyDetails'))) : null
-
         return h(React.Fragment, null,
           h('style', { 'data-css-compact-style': uuid }, styleText),
           h('div', {
@@ -839,7 +605,7 @@ window.__ModuleLoader__.load({
               color: 'var(--dsw-alias-label-secondary)',
               overflow: 'hidden',
             },
-          }, header, panel))
+          }, header))
       }
     }
 
