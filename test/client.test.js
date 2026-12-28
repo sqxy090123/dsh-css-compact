@@ -202,6 +202,11 @@ function makeNodes() {
         },
       },
     }],
+    ['k-system', {
+      kind: 'system-prompt',
+      anchorSeq: 4,
+      data: { text: 'system prompt detail' },
+    }],
     ['k-outside', {
       kind: 'user',
       anchorSeq: 9,
@@ -301,11 +306,17 @@ test('clicking a block opens its drawer and renders the original message details
 
   const header = headerOf(tree)
   assert.equal(header.props['aria-expanded'], true)
-  assert.equal(header.props['aria-label'], 'Collapse compacted conversation: Compacted conversation')
+  assert.match(header.props['aria-label'], /Collapse compacted conversation/)
+  assert.match(header.props['aria-label'], new RegExp(uuid))
+  assert.match(header.props['aria-label'], /2 rounds/)
+  assert.match(header.props['aria-label'], /50 tokens/)
   const panel = panelOf(tree)
   assert.equal(panel.type, 'div')
   assert.equal(panel.props.role, 'region')
   assert.equal(panel.props['data-css-compact-drawer'], uuid)
+  assert.equal(panel.props.tabIndex, 0)
+  const closeButton = panel.children[0].children[1]
+  assert.equal(closeButton.props.className, 'css-compact-close')
   const details = JSON.stringify(panel)
   assert.match(details, /hello from user/)
   assert.match(details, /assistant reply/)
@@ -316,7 +327,7 @@ test('clicking a block opens its drawer and renders the original message details
   assert.match(styleOf(tree), /\[data-chat-node-key="k-user"\]/)
   assert.match(styleOf(tree), /display:none!important/)
 
-  headerOf(tree).props.onClick()
+  closeButton.props.onClick()
   tree = renderBlock(component, definition, uuid, [1, 2, 3])
   assert.equal(headerOf(tree).props['aria-expanded'], false)
   assert.equal(panelOf(tree), null)
@@ -361,6 +372,9 @@ test('maxOpenDrawers uses FIFO eviction when opening past the limit', () => {
   trees = renderAll()
   assert.equal(headerOf(trees.a).props['aria-expanded'], true)
   assert.equal(headerOf(trees.b).props['aria-expanded'], true)
+  assert.notEqual(headerOf(trees.a).props['aria-label'], headerOf(trees.b).props['aria-label'])
+  assert.match(headerOf(trees.a).props['aria-label'], new RegExp(a))
+  assert.match(headerOf(trees.b).props['aria-label'], new RegExp(b))
 
   headerOf(trees.c).props.onClick()
   trees = renderAll()
@@ -372,7 +386,7 @@ test('maxOpenDrawers uses FIFO eviction when opening past the limit', () => {
   assert.notEqual(panelOf(trees.c), null)
 })
 
-test('an opened drawer closes when its header leaves the viewport', () => {
+test('an opened drawer closes when the whole block leaves the viewport', () => {
   observers.length = 0
   const uuid = randomUUID()
   const { definition, component } = createHarness(configRefs({ closeOnLeaveViewport: true }))
@@ -383,7 +397,7 @@ test('an opened drawer closes when its header leaves the viewport', () => {
   assert.equal(observers.length, 1)
   const observer = observers[0]
   assert.equal(observer.options.threshold, 0)
-  assert.equal(observer.elements[0].props['data-css-compact-header'], uuid)
+  assert.equal(observer.elements[0].props['data-css-compact-block'], uuid)
 
   observer.emit(false)
   tree = renderBlock(component, definition, uuid, [1])
@@ -400,6 +414,16 @@ test('closeOnLeaveViewport can be disabled', () => {
   tree = renderBlock(component, definition, uuid, [1])
   assert.equal(headerOf(tree).props['aria-expanded'], true)
   assert.equal(observers.length, 0)
+})
+
+test('renders system-prompt text details', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness()
+  let tree = renderBlock(component, definition, uuid, [4])
+  headerOf(tree).props.onClick()
+  tree = renderBlock(component, definition, uuid, [4])
+  const details = JSON.stringify(panelOf(tree))
+  assert.match(details, /system prompt detail/)
 })
 
 test('live maxOpenDrawers changes trim the oldest open drawer', () => {

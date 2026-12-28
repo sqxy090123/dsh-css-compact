@@ -18,6 +18,10 @@ window.__ModuleLoader__.load({
         details: 'Conversation inside this block',
         emptyDetails: 'The original messages for this block are not loaded in this view.',
         noDetails: 'No details',
+        closeDrawer: 'Collapse',
+        image: '[image]',
+        file: '[file: {name}]',
+        attachment: 'attachment',
         round: '{count} rounds',
         tokens: '{count} tokens',
         uuid: 'UUID',
@@ -38,6 +42,10 @@ window.__ModuleLoader__.load({
         details: '此块内的对话细节',
         emptyDetails: '当前视图尚未加载此块内的原始消息。',
         noDetails: '无细节',
+        closeDrawer: '收起',
+        image: '[图片]',
+        file: '[文件：{name}]',
+        attachment: '附件',
         round: '{count} 轮',
         tokens: '{count} tokens',
         uuid: 'UUID',
@@ -308,7 +316,7 @@ window.__ModuleLoader__.load({
         const node = nodes.get(key)
         if (node === undefined) continue
         // Keep older <block> rows visible so repeated compactions form a stack.
-        if (node.kind === NODE_KIND) continue
+        if (node.kind === NODE_KIND || node.visibility === 'hidden') continue
         if (node.anchorSeq >= range.min && node.anchorSeq <= range.max) hidden.push(key)
       }
       return hidden
@@ -322,7 +330,7 @@ window.__ModuleLoader__.load({
       const result = []
       for (const key of order) {
         const node = nodes.get(key)
-        if (node === undefined || node.kind === NODE_KIND) continue
+        if (node === undefined || node.kind === NODE_KIND || node.visibility === 'hidden') continue
         if (node.kind === 'turn-process' || node.kind === 'turn-tail') continue
         if (node.anchorSeq >= range.min && node.anchorSeq <= range.max) result.push(node)
       }
@@ -382,12 +390,12 @@ window.__ModuleLoader__.load({
         }
         const type = block.type ?? block.kind
         if (type === 'text') {
-          const text = typeof block.text === 'string' ? block.text : ''
+          const text = typeof block.text === 'string' ? truncateText(block.text, 20000) : ''
           if (text !== '') out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle() }, text))
           return
         }
         if (type === 'reasoning') {
-          const text = typeof block.text === 'string' ? block.text : ''
+          const text = typeof block.text === 'string' ? truncateText(block.text, 20000) : ''
           out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) },
             h('span', { style: { fontWeight: 600 } }, `${safeT(t, 'reasoning')}: `),
             text))
@@ -399,12 +407,12 @@ window.__ModuleLoader__.load({
           return
         }
         if (type === 'image') {
-          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, '[image]'))
+          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, safeT(t, 'image')))
           return
         }
         if (type === 'file') {
-          const name = block.attachment?.name ?? block.name ?? 'attachment'
-          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, `[file: ${name}]`))
+          const name = block.attachment?.name ?? block.name ?? safeT(t, 'attachment')
+          out.push(h('div', { key: `${keyPrefix}-${index}`, style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }) }, safeT(t, 'file', { name })))
           return
         }
         out.push(h('pre', { key: `${keyPrefix}-${index}`, style: codeStyle() }, prettyJson(block)))
@@ -462,9 +470,14 @@ window.__ModuleLoader__.load({
           break
         case 'context':
         case 'turn-trigger':
-        case 'system-prompt':
           role = 'context'
           body = renderContentList(data.content ?? data.message?.content, t, `node-${index}`)
+          break
+        case 'system-prompt':
+          role = 'context'
+          body = typeof data.text === 'string'
+            ? [h('div', { key: `node-${index}-text`, style: textStyle() }, truncateText(data.text, 20000))]
+            : renderContentList(data.message?.content, t, `node-${index}`)
           break
         case 'tool-call':
           role = 'tool'
@@ -472,7 +485,7 @@ window.__ModuleLoader__.load({
           break
         case 'turn-error':
           role = 'error'
-          body = [h('div', { key: `node-${index}-message`, style: textStyle() }, String(data.message ?? safeT(t, 'error')))]
+          body = [h('div', { key: `node-${index}-message`, style: textStyle() }, String(data.message || data.code || safeT(t, 'error')))]
           break
         case 'command':
         case 'command-input': {
@@ -620,12 +633,15 @@ window.__ModuleLoader__.load({
           `${blockSelector} .css-compact-header:hover{background:var(--dsw-alias-bg-layer-2)}`,
           `${blockSelector} .css-compact-header:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
           `${blockSelector} .css-compact-header:active{background:var(--dsw-alias-bg-layer-2)}`,
+          `${blockSelector} .css-compact-close:hover{background:var(--dsw-alias-bg-layer-2)}`,
+          `${blockSelector} .css-compact-close:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}`,
+          `${blockSelector} [data-css-compact-drawer]:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
         ].filter(Boolean).join('\n')
 
-        const headerRef = React.useRef(null)
+        const blockRef = React.useRef(null)
         React.useEffect(() => {
           if (!open || !snapshot.closeOnLeaveViewport) return undefined
-          const element = headerRef.current
+          const element = blockRef.current
           if (element === null || typeof IntersectionObserver !== 'function') return undefined
           let disposed = false
           const observer = new IntersectionObserver((entries) => {
@@ -649,7 +665,18 @@ window.__ModuleLoader__.load({
         const compactTime = block?.compact_time ?? data.compact_time
         const round = block?.round ?? 0
         const usedToken = block?.used_token ?? data.used_token ?? 0
-        const panelId = `css-compact-drawer-${String(uuid ?? '').replace(/[^a-zA-Z0-9_-]/g, '-')}`
+        const headerAriaLabel = [
+          safeT(t, open ? 'collapse' : 'expand'),
+          safeT(t, 'label'),
+          formatTime(compactTime),
+          safeT(t, 'round', { count: round }),
+          safeT(t, 'tokens', { count: usedToken }),
+          `UUID ${String(uuid ?? '')}`,
+        ].join(', ')
+        const reactId = typeof React.useId === 'function' ? React.useId() : null
+        const panelId = reactId === null
+          ? `css-compact-drawer-${String(uuid ?? '').replace(/[^a-zA-Z0-9_-]/g, '-')}`
+          : `css-compact-drawer-${String(reactId).replace(/[^a-zA-Z0-9_-]/g, '')}`
         const fieldStyle = {
           color: 'var(--dsw-alias-label-secondary)',
           fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
@@ -666,11 +693,10 @@ window.__ModuleLoader__.load({
 
         const header = h('button', {
           type: 'button',
-          ref: headerRef,
           'data-css-compact-header': uuid,
           'aria-expanded': open,
           'aria-controls': panelId,
-          'aria-label': `${safeT(t, open ? 'collapse' : 'expand')}: ${safeT(t, 'label')}`,
+          'aria-label': headerAriaLabel,
           onClick: () => controller.toggle(sessionKey, uuid),
           className: 'css-compact-header',
           style: {
@@ -734,11 +760,48 @@ window.__ModuleLoader__.load({
         }, h(ChevronIcon, { open })))
 
         const details = open ? collectBlockNodes(order, nodes, data.shadowedSeqs) : []
+        const panelHeader = h('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          },
+        },
+        h('span', {
+          style: {
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '12px',
+            lineHeight: '18px',
+            fontWeight: 600,
+          },
+        }, safeT(t, 'details')),
+        h('button', {
+          type: 'button',
+          className: 'css-compact-close',
+          'aria-label': safeT(t, 'collapse'),
+          onClick: () => controller.close(sessionKey, uuid),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '2px 8px',
+            border: '1px solid var(--dsw-alias-border-l1)',
+            borderRadius: 'var(--dsw-radius-sm, 6px)',
+            background: 'transparent',
+            color: 'var(--dsw-alias-label-secondary)',
+            font: 'inherit',
+            fontSize: '12px',
+            lineHeight: '18px',
+            cursor: 'pointer',
+          },
+        }, safeT(t, 'closeDrawer')))
         const panel = open ? h('div', {
           id: panelId,
           role: 'region',
           'aria-label': safeT(t, 'details'),
           'data-css-compact-drawer': uuid,
+          tabIndex: 0,
           style: {
             display: 'flex',
             flexDirection: 'column',
@@ -750,7 +813,7 @@ window.__ModuleLoader__.load({
             borderTop: '1px solid var(--dsw-alias-border-l1)',
             background: 'var(--dsw-alias-bg-base)',
           },
-        }, details.length > 0
+        }, panelHeader, details.length > 0
           ? details.map((detailNode, index) => renderNodeDetail(detailNode, index, t))
           : h('div', {
             style: textStyle({ color: 'var(--dsw-alias-label-secondary)' }),
@@ -759,6 +822,7 @@ window.__ModuleLoader__.load({
         return h(React.Fragment, null,
           h('style', { 'data-css-compact-style': uuid }, styleText),
           h('div', {
+            ref: blockRef,
             'data-css-compact-block': uuid,
             'data-css-compact-open': open ? 'true' : 'false',
             role: 'group',

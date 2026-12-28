@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "CSS compact",
-    "description": "Folds compacted conversation spans into clickable <block> drawers with a random v4 UUID, compaction time, round count, and token count. Click a block to render its internal conversation details; by default only one drawer stays open per conversation (opening another closes the earliest) and a drawer closes when its header leaves the viewport. Adds css_compact, get_all_blocks, and find_block_before for the model. Disabling the plugin removes the fold and restores the original messages without rewriting the session log."
+    "description": "Folds compacted conversation spans into clickable <block> drawers with a random v4 UUID, compaction time, round count, and token count. Click a block to render its internal conversation details; by default only one drawer stays open per conversation (opening another closes the earliest) and a drawer closes when the whole block leaves the viewport. Adds css_compact, get_all_blocks, and find_block_before for the model. Disabling the plugin removes the fold and restores the original messages without rewriting the session log."
   }
 }
