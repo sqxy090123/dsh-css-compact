@@ -4,7 +4,7 @@ GitHub 仓库：<https://github.com/sqxy090123/dsh-css-compact>
 
 npm 包名：`dsh-css-compact`
 
-> 当前状态：`dsh-css-compact@0.2.1` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.1`）。0.2.1 恢复了 `get_all_blocks` 工具（0.2.0 中误删），与 `find_block_before`（带 `limit` 上限）一起提供；不注入提示词。发布工作流已改为 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
+> 当前状态：`dsh-css-compact@0.2.1` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.1`）。0.2.1 恢复了 `get_all_blocks` 工具（0.2.0 中误删），与 `find_block_before`（带 `limit` 上限）一起提供；不注入提示词。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
 
 ## 发布前检查
 
@@ -17,7 +17,11 @@ npm pack --dry-run
 
 ## 通过 GitHub Actions 发布（推荐，trusted publishing）
 
-仓库包含 `.github/workflows/publish.yml`，只支持 `workflow_dispatch` 手动触发，不会在 push 时自动发布。它使用 OIDC 信任发布，不需要在 GitHub Secrets 里保存 npm 令牌。
+仓库包含 `.github/workflows/build.yml`，使用 OIDC 信任发布，不需要在 GitHub Secrets 里保存 npm 令牌：
+
+- 推送到 `main`：运行测试与打包检查，不发布。
+- 推送 `v*` tag：测试与打包检查后发布到 npm。
+- `workflow_dispatch` 手动触发：测试与打包检查后发布到 npm（发布前需在 `package.json` 中改好新版本号）。
 
 首次使用前在 npmjs.com 配置 trusted publisher（需要登录 npm 账号）：
 
@@ -25,11 +29,11 @@ npm pack --dry-run
 2. 选择 **GitHub Actions**，填写：
    - Organization or user：`sqxy090123`
    - Repository：`dsh-css-compact`
-   - Workflow filename：`publish.yml`
+   - Workflow filename：`build.yml`
    - Environment：留空
-3. 在 GitHub **Actions → Publish npm package → Run workflow** 中填写版本标签，例如 `v0.2.0`。
+3. 发布新版本：先修改 `package.json` 的 `version` 并提交推送到 `main`，然后创建并推送对应的 tag，例如 `git tag v0.2.2 && git push origin v0.2.2`；或在 GitHub **Actions → build → Run workflow** 手动运行。
 
-工作流会先运行测试与打包检查，再用 `npm publish --provenance` 发布并创建 GitHub Release。
+工作流会先运行测试与打包检查，再用 `npm publish --provenance` 发布。发布 job 需要 `id-token: write` 权限（已配置），npm 通过 OIDC 校验仓库与工作流文件名后签发临时凭据。
 
 ## 本地手动发布
 
