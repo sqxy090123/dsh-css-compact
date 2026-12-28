@@ -45,6 +45,14 @@ const React = {
     if (!(index in hookState.values)) hookState.values[index] = { current: initial }
     return hookState.values[index]
   },
+  useState(initial) {
+    const index = hookState.index++
+    if (!(index in hookState.values)) hookState.values[index] = typeof initial === 'function' ? initial() : initial
+    const setter = next => {
+      hookState.values[index] = typeof next === 'function' ? next(hookState.values[index]) : next
+    }
+    return [hookState.values[index], setter]
+  },
   useEffect(effect) {
     pendingEffects.push(effect)
   },
@@ -226,6 +234,7 @@ function renderBlock(component, definition, uuid, shadowedSeqs, options = {}) {
     useChat(selector) {
       return selector({ order, nodes })
     },
+    useConversation: options.useConversation,
   })
 }
 
@@ -461,4 +470,108 @@ test('unmounting a block closes its drawer', () => {
   for (const cleanup of cleanups) cleanup()
   tree = renderBlock(component, definition, uuid, [1])
   assert.equal(headerOf(tree).props['aria-expanded'], false)
+})
+
+test('hides trailing rows of the compacted turn and keeps compaction markers', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const nodes = makeNodes()
+  const turnOne = { turn: 1, start: { seq: 1 }, end: { seq: 9 } }
+  const turnTwo = { turn: 2, start: { seq: 12 }, end: { seq: 20 } }
+  nodes.set('k-turn-tail', { kind: 'turn-tail', anchorSeq: 9.1, location: { kind: 'turn', turn: turnOne }, data: {} })
+  nodes.set('k-workspace', { kind: 'workspace-changes', anchorSeq: 9, location: { kind: 'step', turn: turnOne }, data: {} })
+  nodes.set('k-marker', { kind: 'manual-compaction', anchorSeq: 8, data: {} })
+  nodes.set('k-later-turn', { kind: 'user', anchorSeq: 12, location: { kind: 'step', turn: turnTwo }, data: {} })
+  const tree = renderBlock(component, definition, uuid, [1, 2, 3], { nodes })
+  const style = styleOf(tree)
+  assert.match(style, /\[data-chat-node-key="k-turn-tail"\]/)
+  assert.match(style, /\[data-chat-node-key="k-workspace"\]/)
+  assert.doesNotMatch(style, /k-marker/)
+  assert.doesNotMatch(style, /k-later-turn/)
+  assert.match(style, /display:none!important/)
+})
+
+test('opening a block reveals its trailing turn rows', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const nodes = makeNodes()
+  const turnOne = { turn: 1, start: { seq: 1 }, end: { seq: 9 } }
+  nodes.set('k-turn-tail', { kind: 'turn-tail', anchorSeq: 9.1, location: { kind: 'turn', turn: turnOne }, data: {} })
+  let tree = renderBlock(component, definition, uuid, [1, 2, 3], { nodes })
+  headerOf(tree).props.onClick()
+  tree = renderBlock(component, definition, uuid, [1, 2, 3], { nodes })
+  const contentRule = styleOf(tree).split('\n')[0]
+  assert.match(contentRule, /k-turn-tail/)
+  assert.match(contentRule, /content-visibility:auto/)
+})
+
+test('hides a step-process group whose members are all hidden', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const nodes = makeNodes()
+  const groups = new Map([
+    ['g-hidden', {
+      key: 'g-hidden',
+      members: [{ kind: 'node', key: 'k-assistant' }, { kind: 'node', key: 'k-tool' }],
+      data: {},
+    }],
+    ['g-visible', {
+      key: 'g-visible',
+      members: [{ kind: 'node', key: 'k-assistant' }, { kind: 'node', key: 'k-outside' }],
+      data: {},
+    }],
+  ])
+  const groupedView = {
+    entries: [
+      { kind: 'node', key: 'k-user' },
+      { kind: 'group', key: 'g-hidden' },
+      { kind: 'group', key: 'g-visible' },
+      { kind: 'node', key: 'k-outside' },
+    ],
+    groupSource: key => ({
+      getSnapshot: () => groups.get(key),
+      subscribe: () => () => {},
+    }),
+  }
+  const tree = renderBlock(component, definition, uuid, [1, 2, 3], {
+    nodes,
+    useConversation: selector => selector({
+      views: { grouped: target => (target === 'chat' ? groupedView : undefined) },
+    }),
+  })
+  const style = styleOf(tree)
+  assert.match(style, /\[data-chat-group-key="g-hidden"\]/)
+  assert.doesNotMatch(style, /g-visible/)
+})
+
+test('opening a block keeps its process groups visible', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const nodes = makeNodes()
+  const groups = new Map([
+    ['g-all', {
+      key: 'g-all',
+      members: [{ kind: 'node', key: 'k-assistant' }, { kind: 'node', key: 'k-tool' }],
+      data: {},
+    }],
+  ])
+  const groupedView = {
+    entries: [{ kind: 'group', key: 'g-all' }, { kind: 'node', key: 'k-outside' }],
+    groupSource: key => ({
+      getSnapshot: () => groups.get(key),
+      subscribe: () => () => {},
+    }),
+  }
+  const render = () => renderBlock(component, definition, uuid, [1, 2, 3], {
+    nodes,
+    useConversation: selector => selector({
+      views: { grouped: target => (target === 'chat' ? groupedView : undefined) },
+    }),
+  })
+  let tree = render()
+  assert.match(styleOf(tree), /\[data-chat-group-key="g-all"\]/)
+  headerOf(tree).props.onClick()
+  tree = render()
+  assert.doesNotMatch(styleOf(tree), /\[data-chat-group-key="g-all"\]/)
+  assert.match(styleOf(tree), /\[data-chat-node-key="k-assistant"\].*content-visibility:auto/)
 })

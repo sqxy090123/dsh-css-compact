@@ -59,7 +59,11 @@ config:
 DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插件因此不修改日志，而是：
 
 1. Host 端从 `compaction/summary` 事件派生块；
-2. Client 端把带 UUID 的块标题保留在 `compaction/summary` 对应的压缩信息位置，并用 `<style>` 生成的 CSS 规则把块内原始消息行设为 `display:none`；
+2. Client 端把带 UUID 的块标题保留在 `compaction/summary` 对应的压缩信息位置，并用 `<style>` 生成的 CSS 规则把块内原始消息行设为 `display:none`；隐藏范围包括：
+   - 锚点落在 `shadowedSeqs`（以及事件自带的 `shadowedRange`）内的行；
+   - 被压缩 Turn 中排在 `shadowedRange` 之后、压缩摘要之前的尾部行（工作区改动卡片、Turn 收尾行等）；
+   - 成员行全部被隐藏的步骤过程分组（`data-chat-group-key`）——DSH 的分组标题不是节点行，必须整组隐藏，否则压缩后仍会残留“已调用工具……”这类标题；
+   - 原生压缩标记行（`manual-compaction` / `compaction`）始终保持可见，压缩摘要之后的消息不受影响；
 3. 点击块时，CSS 不再隐藏该块的原生行，而是让 DSH 官方 Chat 渲染器直接显示它们（这些行位于块标题上方），并为它们加上 `content-visibility:auto`；
 4. 多个块范围重叠时，已打开块覆盖的原生行不会被其他关闭块的隐藏规则遮住；
 5. 停用插件时，块节点、样式、Host 工具和配置一起卸载，所有对话立即恢复原始消息。
@@ -100,6 +104,7 @@ npm 版本发布后，也可以直接安装 `dsh-css-compact`；当前仓库尚�
 - 这是非破坏性折叠：旧消息仍在会话日志和 Chat 的 React 节点树中，只是不参与浏览器布局和绘制。若 CPU 热点来自 React 对旧消息节点的持续协调，而不是 CSS 布局/绘制，`display:none` 不能消除那部分开销。
 - 打开抽屉后，离屏原生行通过 CSS `content-visibility:auto` 跳过布局与绘制，但 React 节点仍由 DSH 主 Chat 流持有；这不是把离屏节点从 React 树中卸载。若需要真正的 React 级虚拟化，需要 DSH 提供原生虚拟列表接口或修改 ChatFlow。
 - 原生消息行在事件顺序上位于压缩标记之前，因此展开后内容显示在块标题上方，而不是下方；块标题仍留在压缩信息处，确保 UUID 和展开/收起入口可见。
+- 折叠基于 DSH Client 暴露的 Chat 节点、Conversation 分组视图与 DOM 属性（`data-chat-node-key`、`data-chat-group-key`）；DSH 若改动这些属性或分组结构，需要同步调整。
 - 抽屉内容来自当前 Client 已加载的 Chat 节点；如果某个旧块的消息已经被分页裁掉，打开时只能显示当前已加载的原生行。需要跨页查询原始内容时，模型可调用 `find_block_before`。
 - 抽屉打开状态是内存态，不跨刷新持久化；同一 Session 若同时显示在多个 Chat 视图中，它们共享打开状态，任一视图触发自动关闭或卸载都会关闭该抽屉。
 - `find_block_before` 只查询当前会话内的块，不跨会话搜索。

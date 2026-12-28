@@ -251,6 +251,10 @@ window.__ModuleLoader__.load({
             compact_time: new Date(summary.time).toISOString(),
             used_token: Number.isFinite(data.shadowedTokenCount) ? data.shadowedTokenCount : 0,
             shadowedSeqs,
+            shadowedRange: Number.isSafeInteger(data.shadowedRange?.start)
+              && Number.isSafeInteger(data.shadowedRange?.end)
+              ? { start: data.shadowedRange.start, end: data.shadowedRange.end }
+              : null,
             summarySeq: summary.seq,
             checkpointSeq: state.checkpoint?.seq ?? null,
           },
@@ -266,56 +270,109 @@ window.__ModuleLoader__.load({
         .replace(/\n/g, '\\a ')
     }
 
-    function shadowedRange(shadowedSeqs) {
-      if (!Array.isArray(shadowedSeqs)) return null
+    // Compaction markers stay visible next to each block header.
+    const COMPACTION_MARKER_KINDS = new Set(['manual-compaction', 'compaction'])
+
+    /** Numeric span covered by a block: shadowed seqs plus the durable shadowed range. */
+    function shadowedRange(shadowedSeqs, shadowedRangeValue) {
       let min = Number.POSITIVE_INFINITY
       let max = Number.NEGATIVE_INFINITY
-      for (const seq of shadowedSeqs) {
-        if (!Number.isSafeInteger(seq) || seq < 0) continue
-        if (seq < min) min = seq
-        if (seq > max) max = seq
+      if (Array.isArray(shadowedSeqs)) {
+        for (const seq of shadowedSeqs) {
+          if (!Number.isSafeInteger(seq) || seq < 0) continue
+          if (seq < min) min = seq
+          if (seq > max) max = seq
+        }
+      }
+      const start = shadowedRangeValue?.start
+      const end = shadowedRangeValue?.end
+      if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start) {
+        if (start < min) min = start
+        if (end > max) max = end
       }
       return min === Number.POSITIVE_INFINITY ? null : { min, max }
+    }
+
+    /** Span hidden by one block payload. */
+    function blockRange(data) {
+      return shadowedRange(data?.shadowedSeqs, data?.shadowedRange)
+    }
+
+    /** Rows anchored before the summary belong to this block when they trail a compacted Turn. */
+    function blockLimit(data) {
+      return Number.isSafeInteger(data?.summarySeq) ? data.summarySeq : Number.POSITIVE_INFINITY
     }
 
     function inRange(seq, range) {
       return range !== null && seq >= range.min && seq <= range.max
     }
 
-    function computeHiddenKeys(order, nodes, shadowedSeqs, openRanges = []) {
+    /** Turn coordinates of one Chat node, when its location is a Turn or Step. */
+    function nodeTurn(node) {
+      const location = node?.location
+      if (location === undefined || location === null) return null
+      if ((location.kind === 'step' || location.kind === 'turn') && location.turn !== undefined) return location.turn
+      return null
+    }
+
+    /** Whether a Turn contributed any event to a block's shadowed span. */
+    function turnIsCompacted(turn, range) {
+      if (turn === null || turn === undefined || range === null) return false
+      const start = turn.start?.seq
+      if (!Number.isSafeInteger(start)) return false
+      const end = Number.isSafeInteger(turn.end?.seq) ? turn.end.seq : Number.POSITIVE_INFINITY
+      return start <= range.max && end >= range.min
+    }
+
+    /**
+     * Whether one Chat node is part of a block. Besides rows inside the shadowed
+     * span this includes the trailing rows of the compacted Turns (workspace
+     * change cards, the Turn footer) that sit between the last shadowed event
+     * and the compaction summary. Nothing anchored at or after the summary is
+     * claimed, so later Turns of the same conversation stay untouched.
+     */
+    function belongsToBlock(node, range, limit) {
+      if (inRange(node.anchorSeq, range)) return true
+      return node.anchorSeq < limit && turnIsCompacted(nodeTurn(node), range)
+    }
+
+    function computeHiddenKeys(order, nodes, data, openBlocks = []) {
       if (!Array.isArray(order) || nodes === undefined) return []
-      const range = shadowedRange(shadowedSeqs)
+      const range = blockRange(data)
       if (range === null) return []
+      const limit = blockLimit(data)
       const hidden = []
       for (const key of order) {
         const node = nodes.get(key)
         if (node === undefined) continue
-        // Keep older <block> rows visible so repeated compactions form a stack.
+        // Keep older <block> rows and compaction markers visible.
         if (node.kind === NODE_KIND || node.visibility === 'hidden') continue
-        if (!inRange(node.anchorSeq, range)) continue
+        if (COMPACTION_MARKER_KINDS.has(node.kind)) continue
         // An open drawer keeps its native rows visible even when another
-        // closed block's numeric span overlaps them.
-        if (openRanges.some(open => inRange(node.anchorSeq, open))) continue
-        hidden.push(key)
+        // closed block's span overlaps them.
+        if (openBlocks.some(open => belongsToBlock(node, open.range, open.limit))) continue
+        if (belongsToBlock(node, range, limit)) hidden.push(key)
       }
       return hidden
     }
 
     /** Return the loaded Chat node keys that belong to a block, in transcript order. */
-    function collectBlockKeys(order, nodes, shadowedSeqs) {
+    function collectBlockKeys(order, nodes, data) {
       if (!Array.isArray(order) || nodes === undefined) return []
-      const range = shadowedRange(shadowedSeqs)
+      const range = blockRange(data)
       if (range === null) return []
+      const limit = blockLimit(data)
       const result = []
       for (const key of order) {
         const node = nodes.get(key)
         if (node === undefined || node.kind === NODE_KIND || node.visibility === 'hidden') continue
-        if (inRange(node.anchorSeq, range)) result.push(key)
+        if (COMPACTION_MARKER_KINDS.has(node.kind)) continue
+        if (belongsToBlock(node, range, limit)) result.push(key)
       }
       return result
     }
 
-    /** Numeric spans of every currently open drawer in this conversation. */
+    /** Spans of every currently open drawer in this conversation. */
     function rangesOfOpenBlocks(order, nodes, openOrder) {
       if (!Array.isArray(order) || nodes === undefined || !Array.isArray(openOrder) || openOrder.length === 0) return []
       const wanted = new Set(openOrder)
@@ -323,10 +380,38 @@ window.__ModuleLoader__.load({
       for (const key of order) {
         const node = nodes.get(key)
         if (node === undefined || node.kind !== NODE_KIND || !wanted.has(node.data?.uuid)) continue
-        const range = shadowedRange(node.data?.shadowedSeqs)
-        if (range !== null) ranges.push(range)
+        const range = blockRange(node.data)
+        if (range !== null) ranges.push({ range, limit: blockLimit(node.data) })
       }
       return ranges
+    }
+
+    /**
+     * Step-process groups render their header outside any node-keyed row, so a
+     * closed block has to hide a whole group whose member rows are all hidden.
+     */
+    function hiddenGroupKeysOf(groupedView, entries, hiddenKeys) {
+      if (groupedView === undefined || groupedView === null || !Array.isArray(entries)) return []
+      const hidden = new Set(hiddenKeys)
+      const result = []
+      for (const entry of entries) {
+        if (entry === undefined || entry === null || entry.kind !== 'group') continue
+        let group
+        try {
+          group = groupedView.groupSource(entry.key)?.getSnapshot?.()
+        } catch {
+          group = undefined
+        }
+        const members = group && Array.isArray(group.members) ? group.members : []
+        if (members.length === 0) continue
+        if (members.every(member => hidden.has(member.key))) result.push(entry.key)
+      }
+      return result
+    }
+
+    /** Non-subscribing selector used when the conversation standard hook is absent. */
+    function useNoConversation(selector) {
+      return selector(undefined)
     }
 
     function formatTime(value) {
@@ -417,10 +502,20 @@ window.__ModuleLoader__.load({
     }
 
     function makeBlockRow(controller) {
-      return function CssCompactBlockRow({ node, t, useChat, useProjection, sessionId }) {
+      return function CssCompactBlockRow({ node, t, useChat, useProjection, sessionId, useConversation }) {
         const data = node && node.data ? node.data : {}
         const uuid = data.uuid
         const sessionKey = typeof sessionId === 'string' && sessionId !== '' ? sessionId : 'default'
+        const useConv = typeof useConversation === 'function' ? useConversation : useNoConversation
+        const groupedView = useConv(snapshotValue => {
+          const views = snapshotValue && snapshotValue.views
+          return views && typeof views.grouped === 'function' ? views.grouped('chat') : undefined
+        })
+        const groupedEntries = useConv(snapshotValue => {
+          const views = snapshotValue && snapshotValue.views
+          const grouped = views && typeof views.grouped === 'function' ? views.grouped('chat') : undefined
+          return grouped ? grouped.entries : undefined
+        })
         const snapshot = useDrawerSnapshot(controller, sessionKey)
         const open = snapshot.openOrder.includes(uuid)
         const block = useProjection(PROJECTION_KEY, blocks => (
@@ -430,13 +525,15 @@ window.__ModuleLoader__.load({
         const nodes = useChat(snapshotValue => snapshotValue.nodes)
         const openRanges = rangesOfOpenBlocks(order, nodes, snapshot.openOrder)
         if (open) {
-          const currentRange = shadowedRange(data.shadowedSeqs)
-          if (currentRange !== null) openRanges.push(currentRange)
+          const currentRange = blockRange(data)
+          if (currentRange !== null) openRanges.push({ range: currentRange, limit: blockLimit(data) })
         }
-        const hiddenKeys = computeHiddenKeys(order, nodes, data.shadowedSeqs, openRanges)
-        const contentKeys = open ? collectBlockKeys(order, nodes, data.shadowedSeqs) : []
+        const hiddenKeys = computeHiddenKeys(order, nodes, data, openRanges)
+        const contentKeys = open ? collectBlockKeys(order, nodes, data) : []
+        const hiddenGroupKeys = hiddenGroupKeysOf(groupedView, groupedEntries, hiddenKeys)
         const hideSelector = hiddenKeys
           .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
+          .concat(hiddenGroupKeys.map(key => `[data-chat-group-key="${escapeAttribute(key)}"]`))
           .join(',')
         const contentSelector = contentKeys
           .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
@@ -454,6 +551,36 @@ window.__ModuleLoader__.load({
 
         const blockRef = React.useRef(null)
         const contentSignature = contentKeys.join('\u0000')
+        // Group membership updates (a member joining or leaving a step-process
+        // group) can arrive without a new order array; subscribe to every group.
+        const [, bumpGroupRevision] = React.useState(0)
+        React.useEffect(() => {
+          if (groupedView === undefined || groupedView === null || !Array.isArray(groupedEntries)) return undefined
+          const disposers = []
+          for (const entry of groupedEntries) {
+            if (entry === undefined || entry === null || entry.kind !== 'group') continue
+            let source
+            try {
+              source = groupedView.groupSource(entry.key)
+            } catch {
+              source = undefined
+            }
+            if (source !== undefined && source !== null && typeof source.subscribe === 'function') {
+              const dispose = source.subscribe(bumpGroupRevision)
+              if (typeof dispose === 'function') disposers.push(dispose)
+            }
+          }
+          return () => {
+            for (const dispose of disposers) {
+              try {
+                dispose()
+              } catch {
+                // A disposed group source must not break the row.
+              }
+            }
+          }
+        }, [groupedView, groupedEntries])
+
         React.useEffect(() => {
           if (!open || !snapshot.closeOnLeaveViewport) return undefined
           const header = blockRef.current
