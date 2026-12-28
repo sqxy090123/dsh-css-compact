@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "CSS 压缩折叠",
+    "description": "把压缩前的对话折叠为可点击展开的 <block> 抽屉，标注压缩时间、对话轮数、token 与随机 v4 UUID。点击块可查看内部对话细节；默认同一对话窗口只开一个抽屉，打开新的会关闭最早的，标题行移出可视区时自动收起。提供 css_compact、get_all_blocks、find_block_before。停用插件即恢复原始消息，不改写会话日志。"
+  }
+}

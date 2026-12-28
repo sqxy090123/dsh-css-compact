@@ -1,0 +1,71 @@
+{
+  "name": "dsh-css-compact",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "将 DSH 压缩前的对话折叠为可查询的 <block>，降低长对话聊天渲染开销。",
+  "license": "MIT",
+  "author": "sqxy090123",
+  "homepage": "https://github.com/sqxy090123/dsh-css-compact#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sqxy090123/dsh-css-compact.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sqxy090123/dsh-css-compact/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "compaction",
+    "drawer"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./host": "./host.js",
+    "./config": "./config.js",
+    "./core": "./core.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "host.js",
+    "config.js",
+    "core.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/core.test.js && node test/client.test.js",
+    "pack:check": "npm pack --dry-run"
+  },
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
