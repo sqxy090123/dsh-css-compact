@@ -4,7 +4,7 @@ GitHub 仓库：<https://github.com/sqxy090123/dsh-css-compact>
 
 npm 包名：`dsh-css-compact`
 
-> 当前状态：GitHub 仓库已创建并同步；npm 包元数据、打包检查和手动发布工作流已准备，但尚未执行 `npm publish`，所以 npm 上暂时没有该包的版本页面。
+> 当前状态：代码与文档已按评审意见更新（仅保留 `find_block_before`、无提示词注入、查询有行数上限），版本号见 `package.json`。发布工作流已改为 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
 
 ## 发布前检查
 
@@ -15,28 +15,29 @@ npm pack --dry-run
 
 当前包内容包含 `index.js`、`host.js`、`config.js`、`core.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md` 与 `LICENSE`，不包含测试和临时文件。
 
-## 手动发布到 npm
+## 通过 GitHub Actions 发布（推荐，trusted publishing）
 
-1. 确认已登录 npm，并且该账号有权发布 `dsh-css-compact`：
+仓库包含 `.github/workflows/publish.yml`，只支持 `workflow_dispatch` 手动触发，不会在 push 时自动发布。它使用 OIDC 信任发布，不需要在 GitHub Secrets 里保存 npm 令牌。
 
-   ```powershell
-   npm whoami --registry=https://registry.npmjs.org
-   ```
+首次使用前在 npmjs.com 配置 trusted publisher（需要登录 npm 账号）：
 
-2. 确认 `package.json` 的版本号（首次发布前可改为 `0.2.0`）和 `repository` 地址正确。
-3. 运行测试并发布：
+1. 打开 npm 上 `dsh-css-compact` 的 **Settings → Trusted publishing**（包尚未发布时，在账号的 **Trusted Publishers / Pending publisher** 中为该包名新增）。
+2. 选择 **GitHub Actions**，填写：
+   - Organization or user：`sqxy090123`
+   - Repository：`dsh-css-compact`
+   - Workflow filename：`publish.yml`
+   - Environment：留空
+3. 在 GitHub **Actions → Publish npm package → Run workflow** 中填写版本标签，例如 `v0.2.0`。
 
-   ```powershell
-   npm test
-   npm publish --access public --registry=https://registry.npmjs.org
-   ```
+工作流会先运行测试与打包检查，再用 `npm publish --provenance` 发布并创建 GitHub Release。
 
-4. 发布后创建对应的 Git tag 和 GitHub Release。
+## 本地手动发布
 
-## 通过 GitHub Actions 手动发布
+需要先在本机登录 npm（`npm login --registry=https://registry.npmjs.org`，或提供有效的 npm 令牌）：
 
-仓库包含 `.github/workflows/publish.yml`，只支持 `workflow_dispatch` 手动触发，不会在 push 时自动发布。
+```powershell
+npm test
+npm publish --access public --registry https://registry.npmjs.org
+```
 
-使用前需要在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 添加 `NPM_TOKEN`（npm 的 automation token）。然后在 **Actions → Publish npm package → Run workflow** 中填写版本标签，例如 `v0.2.0`。
-
-发布前请确认版本号、`NPM_TOKEN` 权限和 npm 账号的 2FA/发布策略。
+发布后创建对应的 Git tag 和 GitHub Release。

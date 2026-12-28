@@ -1,22 +1,15 @@
-import { randomUUID } from 'node:crypto'
-
 export const PROJECTION_KEY = 'cssCompactBlocks'
 export const COMPACT_BLOCK_KIND = 'css-compact-block'
-export const PROMPT_KIND = 'css-compact-prompt'
-export const BLOCKS_KIND = 'css-compact-blocks'
 export const BLOCK_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-export const CSS_COMPACT_PROMPT = [
-  '上下文压缩已经完成。请立即调用 `css_compact`（无参数）登记本次压缩块，然后继续完成用户的请求。',
-  '`css_compact` 会把本次压缩前的消息折叠为一个 <block>，并返回该块的 UUID、压缩时间、轮数和 token。',
-].join('\n')
+/** Default and hard upper bound for the number of lines find_block_before returns. */
+export const FIND_MATCH_DEFAULT_LIMIT = 50
+export const FIND_MATCH_MAX_LIMIT = 200
 
 const EMPTY_STATE = Object.freeze({
   blocks: [],
   turnsBySeq: {},
   currentTurn: null,
-  promptSent: {},
-  blocksSent: {},
 })
 
 /** Fresh plain-JSON projection state. */
@@ -25,37 +18,12 @@ export function initialProjectionState() {
     blocks: [],
     turnsBySeq: {},
     currentTurn: null,
-    promptSent: {},
-    blocksSent: {},
   }
 }
 
 /** Whether a value is a canonical RFC 4122 version-4 UUID. */
 export function isUuidV4(value) {
   return typeof value === 'string' && BLOCK_UUID_V4.test(value)
-}
-
-/** Return the public, compact block metadata map keyed by UUID. */
-export function blockMap(blocks) {
-  const map = {}
-  for (const block of blocks) {
-    map[block.uuid] = {
-      compact_time: block.compact_time,
-      round: block.round,
-      used_token: block.used_token,
-    }
-  }
-  return map
-}
-
-/** Return the public metadata for one block. */
-export function blockMetadata(block) {
-  return {
-    uuid: block.uuid,
-    compact_time: block.compact_time,
-    round: block.round,
-    used_token: block.used_token,
-  }
 }
 
 /** Build a stable block from one committed compaction/summary event. */
@@ -90,12 +58,6 @@ export function applyProjection(state, event) {
       return { ...state, currentTurn: event.data.turn }
     case 'user/message': {
       const source = event.data?.source
-      if (source?.kind === PROMPT_KIND && typeof source.compactionId === 'string') {
-        return { ...state, promptSent: { ...state.promptSent, [source.compactionId]: true } }
-      }
-      if (source?.kind === BLOCKS_KIND && typeof source.compactionId === 'string') {
-        return { ...state, blocksSent: { ...state.blocksSent, [source.compactionId]: true } }
-      }
       if (source?.kind === 'compact-checkpoint' && typeof source.compactionId === 'string') {
         let changed = false
         const blocks = state.blocks.map((block) => {
@@ -135,37 +97,6 @@ export function applyProjection(state, event) {
   }
 }
 
-/** Build the post-compaction model instruction as a durable user-role context message. */
-export function buildPromptMessage(block) {
-  return {
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text: CSS_COMPACT_PROMPT }],
-    source: {
-      kind: PROMPT_KIND,
-      compactionId: block.uuid,
-      form: 'notice',
-      summary: 'Call css_compact after context compaction',
-    },
-  }
-}
-
-/** Build the JSON block-map message attached to the first step after a compaction. */
-export function buildBlocksMessage(blocks, compactionId) {
-  const json = JSON.stringify(blockMap(blocks))
-  return {
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text: json }],
-    source: {
-      kind: BLOCKS_KIND,
-      compactionId,
-      form: 'notice',
-      summary: 'Existing css-compact blocks',
-    },
-  }
-}
-
 /** Flatten the searchable textual representation of one derived message. */
 export function messageText(message) {
   const content = Array.isArray(message?.content) ? message.content : []
@@ -187,13 +118,22 @@ export function messageText(message) {
   return parts.join('\n')
 }
 
+/** Clamp a requested match limit into the supported range. */
+export function normalizeMatchLimit(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return FIND_MATCH_DEFAULT_LIMIT
+  return Math.min(FIND_MATCH_MAX_LIMIT, Math.max(1, Math.trunc(number)))
+}
+
 /**
  * Search the original events represented by one block. Line numbers are
- * 1-based across the block; results are keyed by dense numeric strings.
+ * 1-based across the block; results are keyed by dense numeric strings and
+ * capped at `limit` entries. `total` still counts every matching line.
  */
-export async function findMatchesInBlock(session, block, query) {
+export async function findMatchesInBlock(session, block, query, limit = FIND_MATCH_DEFAULT_LIMIT) {
+  const cap = normalizeMatchLimit(limit)
   const seqs = Array.isArray(block?.shadowedSeqs) ? block.shadowedSeqs : []
-  if (seqs.length === 0) return {}
+  if (seqs.length === 0) return { matches: {}, total: 0, truncated: false }
   const min = Math.min(...seqs)
   const max = Math.max(...seqs)
   const events = await session.readEvents(min, max + 1)
@@ -201,6 +141,7 @@ export async function findMatchesInBlock(session, block, query) {
   const matches = {}
   let line = 0
   let index = 0
+  let total = 0
   for (const seq of seqs) {
     const event = bySeq.get(seq)
     if (event === undefined) continue
@@ -210,6 +151,8 @@ export async function findMatchesInBlock(session, block, query) {
     for (const text of lines) {
       line += 1
       if (!text.includes(query)) continue
+      total += 1
+      if (index >= cap) continue
       matches[String(index++)] = {
         line,
         text,
@@ -218,7 +161,7 @@ export async function findMatchesInBlock(session, block, query) {
       }
     }
   }
-  return matches
+  return { matches, total, truncated: total > index }
 }
 
 /** Format the exact uuid-not-found diagnostic. */
@@ -231,14 +174,12 @@ export function queryNotFound(uuid, query) {
   return `0: query${query} not found in uuid${uuid}`
 }
 
-/** Format a successful find_block_before result. */
-export function foundMatches(matches) {
-  return `0: ${JSON.stringify(matches)}`
-}
-
-/** Return the most recent block in a projection state. */
-export function latestBlock(state) {
-  return state.blocks.length > 0 ? state.blocks[state.blocks.length - 1] : undefined
+/** Format a find_block_before result, appending a truncation notice when capped. */
+export function foundMatches(matches, { truncated = false, total = 0, limit = FIND_MATCH_DEFAULT_LIMIT } = {}) {
+  const json = JSON.stringify(matches)
+  if (!truncated) return `0: ${json}`
+  const shown = Object.keys(matches).length
+  return `0: ${json}\nTruncated: showing ${shown} of ${total} matching lines (limit ${limit}, max ${FIND_MATCH_MAX_LIMIT}). Narrow the query or raise limit.`
 }
 
 export { EMPTY_STATE }

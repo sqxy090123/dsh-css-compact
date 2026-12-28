@@ -232,15 +232,23 @@ window.__ModuleLoader__.load({
         const location = context.start?.location
           ?? context.matches?.[0]?.location
           ?? { kind: 'unresolved' }
+        let firstShadowed = Number.POSITIVE_INFINITY
+        for (const seq of shadowedSeqs) {
+          if (seq < firstShadowed) firstShadowed = seq
+        }
+        if (Number.isSafeInteger(data.shadowedRange?.start) && data.shadowedRange.start < firstShadowed) {
+          firstShadowed = data.shadowedRange.start
+        }
         return {
           key: context.key,
           kind: NODE_KIND,
           id: context.id,
           target: 'chat',
-          // Keep the UUID-bearing block row at the compaction summary position,
-          // where the native compaction notice is visible. Revealed native rows
-          // precede this position and therefore render above the block header.
-          anchorSeq: summary.seq,
+          // Place the UUID-bearing block row just before the first shadowed row
+          // so the revealed native rows render BELOW the header, inside the block.
+          // While collapsed those rows take no space, so the header stays adjacent
+          // to the native compaction marker.
+          anchorSeq: Number.isFinite(firstShadowed) ? firstShadowed - 0.1 : summary.seq,
           location,
           visibility: 'visible',
           data: {
@@ -411,6 +419,13 @@ window.__ModuleLoader__.load({
       return selector(undefined)
     }
 
+    const EMPTY_NODE_STORE = Object.freeze({ get: () => undefined })
+
+    /** Non-subscribing selector used when the session Chat hook is absent. */
+    function useNoChat(selector) {
+      return selector({ order: [], nodes: EMPTY_NODE_STORE })
+    }
+
     function formatTime(value) {
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return String(value ?? '')
@@ -504,6 +519,7 @@ window.__ModuleLoader__.load({
         const uuid = data.uuid
         const sessionKey = typeof sessionId === 'string' && sessionId !== '' ? sessionId : 'default'
         const useConv = typeof useConversation === 'function' ? useConversation : useNoConversation
+        const useChatHook = typeof useChat === 'function' ? useChat : useNoChat
         const groupedView = useConv(snapshotValue => {
           const views = snapshotValue && snapshotValue.views
           return views && typeof views.grouped === 'function' ? views.grouped('chat') : undefined
@@ -518,8 +534,8 @@ window.__ModuleLoader__.load({
         const block = useProjection(PROJECTION_KEY, blocks => (
           Array.isArray(blocks) ? blocks.find(item => item.uuid === uuid) : undefined
         ))
-        const order = useChat(snapshotValue => snapshotValue.order)
-        const nodes = useChat(snapshotValue => snapshotValue.nodes)
+        const order = useChatHook(snapshotValue => snapshotValue.order)
+        const nodes = useChatHook(snapshotValue => snapshotValue.nodes)
         const openRanges = rangesOfOpenBlocks(order, nodes, snapshot.openOrder)
         if (open) {
           const currentRange = blockRange(data)

@@ -257,7 +257,7 @@ test('registers the Chat block definition and renderer', () => {
   assert.equal(typeof definition.match, 'function')
 })
 
-test('keeps the block header at the compaction summary position and hides the range while closed', () => {
+test('places the block header before its first native row and hides the range while closed', () => {
   const uuid = randomUUID()
   const { definition, component } = createHarness()
   const node = buildNode(uuid, [1, 2, 3], definition)
@@ -265,7 +265,10 @@ test('keeps the block header at the compaction summary position and hides the ra
   assert.equal(node.data.round, undefined)
   assert.equal(node.data.used_token, 50)
   assert.deepEqual(node.data.shadowedSeqs, [1, 2, 3])
-  assert.equal(node.anchorSeq, 11)
+  // The header must sort before every shadowed row so revealed rows render
+  // below it (inside the block) rather than above it.
+  assert.equal(node.anchorSeq, 0.9)
+  assert.ok(node.anchorSeq < 1)
 
   const tree = renderBlock(component, definition, uuid, [1, 2, 3], { node })
   const style = styleOf(tree)
