@@ -93,7 +93,7 @@ const plugin = capturedModule.factory((name) => {
 
 function configRefs(values = {}) {
   const refs = {}
-  for (const key of ['maxOpenDrawers', 'closeOnLeaveViewport']) {
+  for (const key of ['maxOpenDrawers']) {
     let value = values[key]
     const listeners = new Set()
     refs[key] = {
@@ -395,33 +395,20 @@ test('an overlapping closed block keeps the open drawer native rows visible', ()
   assert.match(openRule, /content-visibility:auto/)
 })
 
-test('an opened drawer closes when the header and native rows leave the viewport', () => {
+test('an opened drawer stays open when the block leaves the viewport', () => {
   observers.length = 0
   const uuid = randomUUID()
-  const { definition, component } = createHarness(configRefs({ closeOnLeaveViewport: true }))
+  const { definition, component } = createHarness(configRefs())
   let tree = renderBlock(component, definition, uuid, [1])
   headerOf(tree).props.onClick()
   tree = renderBlock(component, definition, uuid, [1])
   assert.equal(headerOf(tree).props['aria-expanded'], true)
-  assert.equal(observers.length, 1)
-  const observer = observers[0]
-  assert.equal(observer.options.threshold, 0)
-  assert.equal(observer.elements[0].props['data-css-compact-block'], uuid)
-
-  observer.emit(false)
-  tree = renderBlock(component, definition, uuid, [1])
-  assert.equal(headerOf(tree).props['aria-expanded'], false)
-})
-
-test('closeOnLeaveViewport can be disabled', () => {
-  observers.length = 0
-  const uuid = randomUUID()
-  const { definition, component } = createHarness(configRefs({ closeOnLeaveViewport: false }))
-  let tree = renderBlock(component, definition, uuid, [1])
-  headerOf(tree).props.onClick()
-  tree = renderBlock(component, definition, uuid, [1])
-  assert.equal(headerOf(tree).props['aria-expanded'], true)
+  // No viewport observer is installed, so scrolling the block away (or any
+  // focus change outside the drawer) cannot collapse it.
   assert.equal(observers.length, 0)
+  tree = renderBlock(component, definition, uuid, [1])
+  assert.equal(headerOf(tree).props['aria-expanded'], true)
+  assert.equal(blockOf(tree).props['data-css-compact-open'], 'true')
 })
 
 test('a system-prompt row is included in the native reveal range', () => {

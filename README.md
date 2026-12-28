@@ -17,7 +17,7 @@
   - 块标题保留在压缩信息处；原生消息行位于标题上方，展开后向上滚动即可查看。
   - 打开状态下块内行使用 `content-visibility:auto`，浏览器只对视口附近的行做布局与绘制，离屏行跳过渲染工作。
 - 默认同一个对话窗口（按 Session 区分）最多同时展开一个抽屉；超过上限时关闭最早打开的抽屉（FIFO）。
-- 默认展开的抽屉在块整体（标题行与抽屉内容）移出浏览器可视绘制区时自动收起；切换会话、块卸载时也会收起。
+- 展开的抽屉**不会**因焦点移开或滚出视口而自动收起；只有再次点击标题、超过 `maxOpenDrawers` 上限（FIFO）、切换会话或块卸载时才会收起。
 - 每次压缩后的第一次模型步骤会注入：
   - 一条要求立即调用 `css_compact` 的提示词；
   - 一份当前已有块的 JSON，格式为：
@@ -37,22 +37,22 @@
 
 ## 抽屉设置
 
-插件 Config 提供两个可热更新的配置项：
+插件 Config 提供一个可热更新的配置项：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `maxOpenDrawers` | 整数 `1`–`20` | `1` | 同一对话窗口最多同时展开的抽屉数。打开超过上限时，按打开顺序关闭最早的抽屉。 |
-| `closeOnLeaveViewport` | 布尔 | `true` | 展开的抽屉块整体（标题行与抽屉内容）移出可视绘制区时自动收起。关闭后不会因移出视口自动收起，但仍会在块卸载、切换会话、FIFO 超限或调小 `maxOpenDrawers` 时收起。 |
 
 在 DSH 的插件配置中修改 `css-compact` 行的 `config` 即可，例如：
 
 ```yaml
 config:
   maxOpenDrawers: 2
-  closeOnLeaveViewport: true
 ```
 
-两个字段都声明为 volatile，修改后会同步到已打开的页面并立即生效；把 `maxOpenDrawers` 调小会立刻收起最早打开的抽屉。配置只影响当前 Client 会话的抽屉状态，不会写入会话日志。
+`maxOpenDrawers` 声明为 volatile，修改后会同步到已打开的页面并立即生效；把 `maxOpenDrawers` 调小会立刻收起最早打开的抽屉。配置只影响当前 Client 会话的抽屉状态，不会写入会话日志。
+
+旧版本的 `closeOnLeaveViewport`（移出视口自动收起）已移除：展开的抽屉会一直保持打开，直到你主动收起、打开超过上限的新抽屉，或离开该会话。
 
 ## 设计说明
 
@@ -106,7 +106,7 @@ npm 版本发布后，也可以直接安装 `dsh-css-compact`；当前仓库尚�
 - 原生消息行在事件顺序上位于压缩标记之前，因此展开后内容显示在块标题上方，而不是下方；块标题仍留在压缩信息处，确保 UUID 和展开/收起入口可见。
 - 折叠基于 DSH Client 暴露的 Chat 节点、Conversation 分组视图与 DOM 属性（`data-chat-node-key`、`data-chat-group-key`）；DSH 若改动这些属性或分组结构，需要同步调整。
 - 抽屉内容来自当前 Client 已加载的 Chat 节点；如果某个旧块的消息已经被分页裁掉，打开时只能显示当前已加载的原生行。需要跨页查询原始内容时，模型可调用 `find_block_before`。
-- 抽屉打开状态是内存态，不跨刷新持久化；同一 Session 若同时显示在多个 Chat 视图中，它们共享打开状态，任一视图触发自动关闭或卸载都会关闭该抽屉。
+- 抽屉打开状态是内存态，不跨刷新持久化；同一 Session 若同时显示在多个 Chat 视图中，它们共享打开状态，任一视图卸载都会关闭该抽屉。
 - `find_block_before` 只查询当前会话内的块，不跨会话搜索。
 - 依赖 DSH 的 `compaction/summary` 事件结构；如果未来版本改变压缩事件字段，需要同步调整。
 - 块 UUID 复用 `compactionId`；如果某个旧会话的 `compactionId` 不是 v4，不会伪造新的稳定 UUID。
@@ -122,6 +122,6 @@ npm run pack:check
 
 - `index.js`：Host 插件入口，导出 `apply` 与 `Config`。
 - `host.js`：Host 工具、会话投影、`agent/pre-step` 注入。
-- `config.js`：`maxOpenDrawers` 与 `closeOnLeaveViewport` 的 Schemastery Config。
+- `config.js`：`maxOpenDrawers` 的 Schemastery Config。
 - `core.js`：投影、块生成、文本搜索等纯逻辑。
 - `client.js`：Chat 块节点、抽屉状态管理、原生行显隐与视口跳过绘制规则。

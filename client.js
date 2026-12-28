@@ -69,7 +69,6 @@ window.__ModuleLoader__.load({
       function readSettings() {
         return {
           maxOpenDrawers: normalizeMaxOpenDrawers(readSetting(config, 'maxOpenDrawers', 1)),
-          closeOnLeaveViewport: readSetting(config, 'closeOnLeaveViewport', true) !== false,
         }
       }
 
@@ -77,7 +76,6 @@ window.__ModuleLoader__.load({
         return Object.freeze({
           openOrder: Object.freeze([...openOrder]),
           maxOpenDrawers: settings.maxOpenDrawers,
-          closeOnLeaveViewport: settings.closeOnLeaveViewport,
         })
       }
 
@@ -128,7 +126,6 @@ window.__ModuleLoader__.load({
       function refreshSettings() {
         const next = readSettings()
         const changed = next.maxOpenDrawers !== settings.maxOpenDrawers
-          || next.closeOnLeaveViewport !== settings.closeOnLeaveViewport
         settings = next
         defaultSnapshot = makeSnapshot([])
         if (!changed) return
@@ -550,7 +547,6 @@ window.__ModuleLoader__.load({
         ].filter(Boolean).join('\n')
 
         const blockRef = React.useRef(null)
-        const contentSignature = contentKeys.join('\u0000')
         // Group membership updates (a member joining or leaving a step-process
         // group) can arrive without a new order array; subscribe to every group.
         const [, bumpGroupRevision] = React.useState(0)
@@ -581,37 +577,9 @@ window.__ModuleLoader__.load({
           }
         }, [groupedView, groupedEntries])
 
-        React.useEffect(() => {
-          if (!open || !snapshot.closeOnLeaveViewport) return undefined
-          const header = blockRef.current
-          if (header === null || typeof IntersectionObserver !== 'function') return undefined
-          const targets = [header]
-          if (typeof header.closest === 'function') {
-            const root = header.closest('[data-conversation-scroll]') ?? header.ownerDocument ?? document
-            for (const key of contentKeys) {
-              const element = root.querySelector(`[data-chat-node-key="${escapeAttribute(key)}"]`)
-              if (element !== null && element !== undefined) targets.push(element)
-            }
-          }
-          const visible = new Set()
-          let disposed = false
-          const observer = new IntersectionObserver((entries) => {
-            if (disposed) return
-            for (const entry of entries) {
-              if (entry.isIntersecting) visible.add(entry.target)
-              else visible.delete(entry.target)
-            }
-            // Close only after the header and every revealed native row are
-            // outside the viewport, so content does not vanish while being read.
-            if (visible.size === 0) controller.close(sessionKey, uuid)
-          }, { threshold: 0 })
-          for (const target of targets) observer.observe(target)
-          return () => {
-            disposed = true
-            observer.disconnect()
-          }
-        }, [open, snapshot.closeOnLeaveViewport, controller, sessionKey, uuid, contentSignature])
-
+        // An opened drawer stays open until the reader closes it, opens more
+        // drawers than maxOpenDrawers allows, or leaves the conversation.
+        // Scrolling the block out of the viewport no longer closes it.
         React.useEffect(() => () => {
           controller.close(sessionKey, uuid)
         }, [controller, sessionKey, uuid])
@@ -736,7 +704,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'uiConversation', 'locale'],
       apply(ctx, config) {
         const controller = createDrawerController(config)
-        for (const key of ['maxOpenDrawers', 'closeOnLeaveViewport']) {
+        for (const key of ['maxOpenDrawers']) {
           const field = config?.[key]
           if (field !== null && typeof field === 'object' && typeof field.subscribe === 'function') {
             ctx.effect(
