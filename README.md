@@ -2,31 +2,79 @@
 
 把 DeepSeek Harness 压缩前的对话折叠为可展开的 `<block>` 抽屉，并提供 `get_all_blocks` 与 `find_block_before` 两个工具，让模型发现块并回查被折叠的原始内容。
 
-适用版本：DSH `0.4.0-rc.1`（见下方“兼容性”）。
-
+- 适配 DSH：`0.4.0-rc.1`（见[兼容性](#兼容性)）
 - GitHub：<https://github.com/sqxy090123/dsh-css-compact>
-- npm：<https://www.npmjs.com/package/dsh-css-compact>（`dsh-css-compact`，当前版本见 `package.json`）
+- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.1）
 
-## 名称说明
+## 安装
 
-插件名与配置 id 沿用 `dsh-css-compact` / `css-compact`。折叠本身靠 CSS 隐藏 Chat 流里的 DOM 行，不改写会话日志；除此之外它注册 **2 个**模型工具：`get_all_blocks` 与 `find_block_before`，不会向模型注入任何提示词，也不会要求模型在压缩后额外调用工具。
+在 DSH 的 **Plugins** 页面选择 **Add plugin**，填写包名：
+
+```
+dsh-css-compact
+```
+
+也可以由 `plugin_manager` 安装该包。安装后插件默认启用；在 **Plugins** 中停用即可解除全部块折叠，对话立即恢复原始消息。
 
 ## 功能
 
-- 每次成功压缩后，Host 端自动根据 `compaction/summary` 的 `shadowedSeqs` / `shadowedRange` 登记一个块，无需模型参与。
+- 每次压缩完成后，Host 端根据 `compaction/summary` 的 `shadowedSeqs` / `shadowedRange` 自动登记一个块，无需模型参与。
 - 每个块都是一个抽屉：
-  - 默认收起：聊天页用 CSS 隐藏块内的原始消息，只显示一行块信息（压缩时间、对话轮数、消耗 token、v4 UUID）。
-  - 点击块标题行（或按 Enter / Space）展开；展开后 DSH 原生 Chat 消息行显示在块标题**下方**，复用用户/助手气泡、Markdown、推理、工具卡片、系统提示等官方渲染器，格式与主对话一致。
-  - 展开后，点击块的非内容部分（标题行、边框）即重新收起；点击展开出来的消息内容不会收起。
-  - 收起时块内原始行不占空间，块标题紧邻原生压缩标记行。
-  - 打开状态下块内行使用 `content-visibility:auto`，浏览器只对视口附近的行做布局与绘制，离屏行跳过渲染工作。
-- 默认同一个对话窗口（按 Session 区分）最多同时展开一个抽屉；超过上限时关闭最早打开的抽屉（FIFO）。
-- 展开的抽屉**不会**因焦点移开或滚出视口而自动收起；只有再次点击块标题、超过 `maxOpenDrawers` 上限（FIFO）、切换会话或块卸载时才会收起。
-- 模型工具（2 个）：
-  - `get_all_blocks()`：无参数，返回当前会话全部块的元数据 JSON（按 UUID 索引，值为 `compact_time`、`round`、`used_token`），用于发现块的 UUID。
-  - `find_block_before(uuid, query, limit?)`：在被折叠的原始消息里按行查找精确子串；`limit` 为返回的最大匹配行数（默认 50，最大 200），超出时结果会附带截断说明。
+  - **默认收起**：聊天页用 CSS 隐藏块内的原始消息，只显示一行块信息：压缩时间、对话轮数、消耗 token、v4 UUID。
+  - **展开**：点击块标题行（或按 Enter / Space）。展开后 DSH 原生 Chat 消息行显示在块标题**下方**（块内），复用用户/助手气泡、Markdown、推理、工具卡片、系统提示等官方渲染器，格式与主对话一致。
+  - **收起**：再次点击块的非内容部分（标题行、边框）；点击展开出来的消息内容不会收起。
+  - 收起时被隐藏的行不占空间，块标题紧邻原生压缩标记行。
+  - 展开状态下块内行使用 `content-visibility:auto`，浏览器只对视口附近的行做布局与绘制，离屏行跳过渲染工作。
+- 默认同一个对话窗口（按 Session 区分）最多同时展开一个抽屉；超过上限时按打开顺序关闭最早的抽屉（FIFO）。
+- 展开的抽屉**不会**因焦点移开或滚出视口而自动收起；只有再次点击块标题、超过 `maxOpenDrawers` 上限、切换会话或块卸载时才会收起。
 
-## 抽屉设置
+## 模型工具
+
+插件注册 2 个模型工具，不向模型注入任何提示词，也不要求模型在压缩后额外调用工具。
+
+当用户提到过往对话、而相关内容可能已被压缩（只剩摘要）时，模型应**先**调用 `get_all_blocks` 取得块 UUID，再用 `find_block_before` 回查原始消息，而不是只凭摘要或记忆回答。
+
+### `get_all_blocks()`
+
+无参数，返回当前会话全部块的元数据 JSON，键为块 UUID：
+
+```json
+{
+  "550e8400-e29b-41d4-a716-446655440000": {
+    "compact_time": "2026-12-28T10:34:25.000Z",
+    "round": 12,
+    "used_token": 3456
+  }
+}
+```
+
+没有块时返回 `{}`。`find_block_before` 的 `uuid` 参数应取自这里（或界面上的 `<block>` 标题）。
+
+### `find_block_before(uuid, query, limit?)`
+
+在被折叠的原始消息里按行查找精确子串（区分大小写，单行子串）。
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `uuid` | 是 | 块 UUID，取自 `get_all_blocks` 或界面上的 `<block>` 标题。 |
+| `query` | 是 | 要查找的精确、区分大小写的单行子串。 |
+| `limit` | 否 | 返回的最大匹配行数，整数 `1`–`200`，默认 `50`。 |
+
+返回格式：
+
+- UUID 不存在：`404: uuid<uuid> not found.`
+- UUID 存在但 query 不存在：`0: query<query> not found in uuid<uuid>`
+- 找到：
+  ```
+  0: {"0":{"line":12,"text":"原始消息中的这一行","role":"user","seq":34}}
+  ```
+  `line` 是块内从 1 开始的累计行号，`text` 是匹配行，`role` 是消息角色，`seq` 是原始事件序号。
+- 匹配行超过 `limit` 时返回前 `limit` 行，并在第二行追加：
+  ```
+  Truncated: showing 50 of 132 matching lines (limit 50, max 200). Narrow the query or raise limit.
+  ```
+
+## 配置
 
 插件 Config 提供一个可热更新的配置项：
 
@@ -45,7 +93,11 @@ config:
 
 旧版本的 `closeOnLeaveViewport`（移出视口自动收起）已移除：展开的抽屉会一直保持打开，直到你主动收起、打开超过上限的新抽屉，或离开该会话。
 
-## 设计说明
+## 名称说明
+
+插件名与配置 id 沿用 `dsh-css-compact` / `css-compact`。折叠本身靠 CSS 隐藏 Chat 流里的 DOM 行，不改写会话日志；除此之外它只注册 `get_all_blocks` 与 `find_block_before` 两个模型工具。
+
+## 工作原理
 
 DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插件因此不修改日志，而是：
 
@@ -67,48 +119,6 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 - **compact_time**：`compaction/summary` 事件时间，ISO 8601 字符串。
 - **round**：`shadowedSeqs` 中人类用户消息、助手消息和工具结果所属的不同 `turn` 数；没有可识别轮次时回退为 1。
 - **used_token**：`compaction/summary.shadowedTokenCount`，即被压缩内容按 DSH token meter 估算的 token 数，不是总结请求的计费 token。
-
-### `get_all_blocks` 返回格式
-
-无参数，返回当前会话全部块的 JSON，键是块 UUID：
-
-```json
-{
-  "550e8400-e29b-41d4-a716-446655440000": {
-    "compact_time": "2026-12-28T10:34:25.000Z",
-    "round": 12,
-    "used_token": 3456
-  }
-}
-```
-
-没有块时返回 `{}`。`find_block_before` 的 `uuid` 参数应取自这里（或界面上的 `<block>` 标题）。
-
-### `find_block_before` 返回格式
-
-- UUID 不存在：`404: uuid<uuid> not found.`
-- UUID 存在但 query 不存在：`0: query<query> not found in uuid<uuid>`
-- 找到：
-  ```
-  0: {"0":{"line":12,"text":"原始消息中的这一行","role":"user","seq":34}}
-  ```
-  `line` 是块内从 1 开始的累计行号，`text` 是匹配行，`role` 是消息角色，`seq` 是原始事件序号。匹配区分大小写，按单行子串查找。
-- 匹配行超过 `limit`（默认 50，最大 200）时，返回前 `limit` 行，并在第二行追加：
-  ```
-  Truncated: showing 50 of 132 matching lines (limit 50, max 200). Narrow the query or raise limit.
-  ```
-
-## 安装
-
-在 DSH 的 **Plugins** 页面选择 **Add plugin** 并填写包名：
-
-```
-dsh-css-compact
-```
-
-或由 `plugin_manager` 安装该包（包名 `dsh-css-compact`）。
-
-安装后插件默认启用；在 **Plugins** 中停用即可解除全部块折叠。
 
 ## 兼容性
 
@@ -141,3 +151,5 @@ npm run pack:check
 - `config.js`：`maxOpenDrawers` 的 Schemastery Config。
 - `core.js`：投影、块生成、文本搜索与结果截断等纯逻辑。
 - `client.js`：Chat 块节点、抽屉状态管理、原生行显隐与视口跳过绘制规则。
+
+发布流程见 [PUBLISHING.md](./PUBLISHING.md)。

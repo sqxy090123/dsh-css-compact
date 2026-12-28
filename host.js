@@ -59,16 +59,17 @@ const FIND_PARAMETERS = {
 
 const FIND_BLOCK_BEFORE_DESCRIPTION = [
   'Search the original messages folded into one <block> for an exact substring.',
-  'Returns lines with line, text, role, and seq, capped at limit matching lines.',
-  'Use get_all_blocks first to obtain the <block> UUIDs of this conversation.',
+  'Call this first whenever the user refers to earlier conversation content that may have been compacted or is only available as a summary: do not rely on memory or the summary alone, look up the original messages.',
+  'Call get_all_blocks first to obtain the <block> UUIDs of this conversation, then pass the matching uuid and a query.',
+  'Returns lines with line, text, role, and seq, capped at limit matching lines (default 50, max 200).',
   'A missing UUID returns 404: uuid<uuid> not found.',
   'A missing query returns 0: query<query> not found in uuid<uuid>.',
 ].join(' ')
 
 const GET_ALL_BLOCKS_DESCRIPTION = [
-  'Return all existing <block> metadata for this conversation as a JSON object keyed by UUID.',
-  'Each value has compact_time, round, and used_token.',
-  'Use the returned UUIDs with find_block_before to search the original folded messages.',
+  'List every <block> in this conversation as a JSON object keyed by UUID, each value having compact_time, round, and used_token.',
+  'Call this first whenever earlier conversation content may have been compacted and you need to inspect the original messages: it gives you the block UUIDs required by find_block_before.',
+  'Returns {} when nothing has been compacted yet.',
 ].join(' ')
 
 function sessionOf(exec) {
