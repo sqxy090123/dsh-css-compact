@@ -232,13 +232,6 @@ window.__ModuleLoader__.load({
         const shadowedSeqs = Array.isArray(data.shadowedSeqs)
           ? data.shadowedSeqs.filter(seq => Number.isSafeInteger(seq) && seq >= 0)
           : []
-        let firstShadowed = Number.POSITIVE_INFINITY
-        for (const seq of shadowedSeqs) {
-          if (seq < firstShadowed) firstShadowed = seq
-        }
-        // A fractional anchor (like DSH's synthetic Chat rows) places the
-        // drawer header just before the first native row it reveals.
-        const anchorSeq = Number.isFinite(firstShadowed) ? firstShadowed - 0.1 : summary.seq
         const location = context.start?.location
           ?? context.matches?.[0]?.location
           ?? { kind: 'unresolved' }
@@ -247,7 +240,10 @@ window.__ModuleLoader__.load({
           kind: NODE_KIND,
           id: context.id,
           target: 'chat',
-          anchorSeq,
+          // Keep the UUID-bearing block row at the compaction summary position,
+          // where the native compaction notice is visible. Revealed native rows
+          // precede this position and therefore render above the block header.
+          anchorSeq: summary.seq,
           location,
           visibility: 'visible',
           data: {
@@ -390,7 +386,7 @@ window.__ModuleLoader__.load({
         style: {
           flex: 'none',
           transition: 'transform 120ms ease',
-          transform: open ? 'rotate(90deg)' : 'rotate(0deg)',
+          transform: open ? 'rotate(-90deg)' : 'rotate(0deg)',
         },
       }, h('path', {
         d: 'M6 3.5 10.5 8 6 12.5',
