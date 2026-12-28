@@ -3,6 +3,7 @@ import {
   FIND_MATCH_MAX_LIMIT,
   PROJECTION_KEY,
   applyProjection,
+  blockMap,
   findMatchesInBlock,
   foundMatches,
   initialProjectionState,
@@ -26,6 +27,12 @@ const STRING_OUTPUT = {
   render(_args, value) {
     return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }]
   },
+}
+
+const NO_PARAMETERS = {
+  type: 'object',
+  properties: {},
+  additionalProperties: false,
 }
 
 const FIND_PARAMETERS = {
@@ -53,8 +60,15 @@ const FIND_PARAMETERS = {
 const FIND_BLOCK_BEFORE_DESCRIPTION = [
   'Search the original messages folded into one <block> for an exact substring.',
   'Returns lines with line, text, role, and seq, capped at limit matching lines.',
+  'Use get_all_blocks first to obtain the <block> UUIDs of this conversation.',
   'A missing UUID returns 404: uuid<uuid> not found.',
   'A missing query returns 0: query<query> not found in uuid<uuid>.',
+].join(' ')
+
+const GET_ALL_BLOCKS_DESCRIPTION = [
+  'Return all existing <block> metadata for this conversation as a JSON object keyed by UUID.',
+  'Each value has compact_time, round, and used_token.',
+  'Use the returned UUIDs with find_block_before to search the original folded messages.',
 ].join(' ')
 
 function sessionOf(exec) {
@@ -76,6 +90,20 @@ export async function apply(ctx) {
       viewSchema: passthroughSchema,
       view: state => state.blocks,
       summary: false,
+    },
+  })
+
+  registerTool(ctx, {
+    name: 'get_all_blocks',
+    host: 'independent',
+    description: GET_ALL_BLOCKS_DESCRIPTION,
+    parameters: NO_PARAMETERS,
+    output: STRING_OUTPUT,
+    isConcurrencySafe: () => true,
+    async execute(_args, exec) {
+      const session = sessionOf(exec)
+      if (session === undefined) return JSON.stringify({})
+      return JSON.stringify(blockMap(projection.stateOf(session).blocks))
     },
   })
 

@@ -190,7 +190,7 @@ test('flattens text, reasoning, tool calls and attachments for search', () => {
   assert.equal(text, 'thinking\nanswer\nread {"path":"a.txt"}\n[image]\n[file: report.pdf]')
 })
 
-test('registers only find_block_before and never injects prompt messages', async () => {
+test('registers get_all_blocks and find_block_before and never injects prompt messages', async () => {
   const id = randomUUID()
   const state = feed([
     { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } },
@@ -224,14 +224,25 @@ test('registers only find_block_before and never injects prompt messages', async
     },
   }
   await apply(ctx)
-  assert.deepEqual([...tools.keys()], ['find_block_before'])
+  assert.deepEqual([...tools.keys()], ['get_all_blocks', 'find_block_before'])
 
   const session = searchSession([
     [1, userEvent(1, 'needle question')],
     [2, assistantEvent(2, 1, 'answer')],
   ])
-  const tool = tools.get('find_block_before')
   const exec = { agent: { session } }
+  const all = tools.get('get_all_blocks')
+  const listed = JSON.parse(await all.execute({}, exec))
+  assert.deepEqual(listed, {
+    [id]: {
+      compact_time: new Date(2000).toISOString(),
+      round: 1,
+      used_token: 50,
+    },
+  })
+  assert.equal(await all.execute({}, {}), '{}')
+
+  const tool = tools.get('find_block_before')
   const found = await tool.execute({ uuid: id, query: 'needle' }, exec)
   assert.equal(found, `0: ${JSON.stringify({ 0: { line: 1, text: 'needle question', role: 'user', seq: 1 } })}`)
   assert.equal(await tool.execute({ uuid: id, query: 'absent' }, exec), queryNotFound(id, 'absent'))

@@ -1,15 +1,15 @@
 # dsh-css-compact
 
-把 DeepSeek Harness 压缩前的对话折叠为可展开的 `<block>` 抽屉，并提供一个 `find_block_before` 工具，让模型按需回查被折叠的原始内容。
+把 DeepSeek Harness 压缩前的对话折叠为可展开的 `<block>` 抽屉，并提供 `get_all_blocks` 与 `find_block_before` 两个工具，让模型发现块并回查被折叠的原始内容。
 
 适用版本：DSH `0.4.0-rc.1`（见下方“兼容性”）。
 
 - GitHub：<https://github.com/sqxy090123/dsh-css-compact>
-- npm 包名：`dsh-css-compact`
+- npm：<https://www.npmjs.com/package/dsh-css-compact>（`dsh-css-compact`，当前版本见 `package.json`）
 
 ## 名称说明
 
-插件名与配置 id 沿用 `dsh-css-compact` / `css-compact`。折叠本身靠 CSS 隐藏 Chat 流里的 DOM 行，不改写会话日志；除此之外它只注册 **1 个**模型工具 `find_block_before`，不会向模型注入任何提示词，也不会要求模型在压缩后额外调用工具。
+插件名与配置 id 沿用 `dsh-css-compact` / `css-compact`。折叠本身靠 CSS 隐藏 Chat 流里的 DOM 行，不改写会话日志；除此之外它注册 **2 个**模型工具：`get_all_blocks` 与 `find_block_before`，不会向模型注入任何提示词，也不会要求模型在压缩后额外调用工具。
 
 ## 功能
 
@@ -22,7 +22,8 @@
   - 打开状态下块内行使用 `content-visibility:auto`，浏览器只对视口附近的行做布局与绘制，离屏行跳过渲染工作。
 - 默认同一个对话窗口（按 Session 区分）最多同时展开一个抽屉；超过上限时关闭最早打开的抽屉（FIFO）。
 - 展开的抽屉**不会**因焦点移开或滚出视口而自动收起；只有再次点击块标题、超过 `maxOpenDrawers` 上限（FIFO）、切换会话或块卸载时才会收起。
-- 模型工具（仅一个）：
+- 模型工具（2 个）：
+  - `get_all_blocks()`：无参数，返回当前会话全部块的元数据 JSON（按 UUID 索引，值为 `compact_time`、`round`、`used_token`），用于发现块的 UUID。
   - `find_block_before(uuid, query, limit?)`：在被折叠的原始消息里按行查找精确子串；`limit` 为返回的最大匹配行数（默认 50，最大 200），超出时结果会附带截断说明。
 
 ## 抽屉设置
@@ -67,6 +68,22 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 - **round**：`shadowedSeqs` 中人类用户消息、助手消息和工具结果所属的不同 `turn` 数；没有可识别轮次时回退为 1。
 - **used_token**：`compaction/summary.shadowedTokenCount`，即被压缩内容按 DSH token meter 估算的 token 数，不是总结请求的计费 token。
 
+### `get_all_blocks` 返回格式
+
+无参数，返回当前会话全部块的 JSON，键是块 UUID：
+
+```json
+{
+  "550e8400-e29b-41d4-a716-446655440000": {
+    "compact_time": "2026-12-28T10:34:25.000Z",
+    "round": 12,
+    "used_token": 3456
+  }
+}
+```
+
+没有块时返回 `{}`。`find_block_before` 的 `uuid` 参数应取自这里（或界面上的 `<block>` 标题）。
+
 ### `find_block_before` 返回格式
 
 - UUID 不存在：`404: uuid<uuid> not found.`
@@ -83,17 +100,13 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 
 ## 安装
 
-发布到 npm 后，在 DSH 的 **Plugins** 页面选择 **Add plugin** 并填写包名：
+在 DSH 的 **Plugins** 页面选择 **Add plugin** 并填写包名：
 
 ```
 dsh-css-compact
 ```
 
-或由 `plugin_manager` 安装该包；也可以继续从本地目录安装：
-
-```
-F:\dsh-workspace\plugins\dsh-css-compact
-```
+或由 `plugin_manager` 安装该包（包名 `dsh-css-compact`）。
 
 安装后插件默认启用；在 **Plugins** 中停用即可解除全部块折叠。
 
@@ -124,7 +137,7 @@ npm run pack:check
 主要文件：
 
 - `index.js`：Host 插件入口，导出 `apply` 与 `Config`。
-- `host.js`：Host 工具 `find_block_before` 与会话投影登记。
+- `host.js`：Host 工具 `get_all_blocks`、`find_block_before` 与会话投影登记。
 - `config.js`：`maxOpenDrawers` 的 Schemastery Config。
 - `core.js`：投影、块生成、文本搜索与结果截断等纯逻辑。
 - `client.js`：Chat 块节点、抽屉状态管理、原生行显隐与视口跳过绘制规则。

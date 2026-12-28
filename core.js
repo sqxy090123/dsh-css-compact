@@ -26,6 +26,19 @@ export function isUuidV4(value) {
   return typeof value === 'string' && BLOCK_UUID_V4.test(value)
 }
 
+/** Return the public, compact block metadata map keyed by UUID. */
+export function blockMap(blocks) {
+  const map = {}
+  for (const block of blocks) {
+    map[block.uuid] = {
+      compact_time: block.compact_time,
+      round: block.round,
+      used_token: block.used_token,
+    }
+  }
+  return map
+}
+
 /** Build a stable block from one committed compaction/summary event. */
 export function makeBlockFromSummary(event, turnsBySeq) {
   const data = event.data
