@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const PROJECTION_KEY = 'cssCompactBlocks'
     const CHECKPOINT_KIND = 'compact-checkpoint'
     const MAX_DRAWERS = 20
+    const ROW_CONFIG_KEY = 'dsh-css-compact#css-compact'
 
     const TRANSLATIONS = {
       en: {
@@ -18,6 +19,19 @@ window.__ModuleLoader__.load({
         round: '{count} rounds',
         tokens: '{count} tokens',
         uuid: 'UUID',
+        settingsSummary: 'Maximum open drawers per conversation: {count}.',
+        settingsLabel: 'Maximum open drawers per conversation',
+        settingsHint: 'Whole number from 1 to 20, default 1. The change applies immediately to open conversations; no page refresh needed.',
+        settingsSave: 'Save',
+        settingsSaving: 'Saving…',
+        settingsSaved: 'Saved.',
+        settingsReset: 'Reset to default',
+        settingsResetDone: 'Reset to the default value.',
+        settingsInvalid: 'Enter a whole number between 1 and 20.',
+        settingsFailed: 'The Host did not accept the value; nothing was saved.',
+        settingsLoading: 'Loading…',
+        settingsUnavailable: 'Settings are not available in this profile.',
+        settingsReadOnly: 'This profile stores configuration read-only.',
       },
       zh: {
         label: '已压缩对话',
@@ -26,6 +40,19 @@ window.__ModuleLoader__.load({
         round: '{count} 轮',
         tokens: '{count} tokens',
         uuid: 'UUID',
+        settingsSummary: '同一对话窗口最多同时展开 {count} 个抽屉。',
+        settingsLabel: '同一对话窗口最多同时展开的压缩块数',
+        settingsHint: '1–20 的整数，默认 1。修改后立即对已打开的对话生效，无需刷新页面。',
+        settingsSave: '保存',
+        settingsSaving: '保存中…',
+        settingsSaved: '已保存。',
+        settingsReset: '恢复默认',
+        settingsResetDone: '已恢复默认值。',
+        settingsInvalid: '请输入 1 到 20 之间的整数。',
+        settingsFailed: 'Host 没有接受这个值，未保存。',
+        settingsLoading: '加载中…',
+        settingsUnavailable: '当前 profile 无法编辑该设置。',
+        settingsReadOnly: '当前 profile 的配置为只读。',
       },
     }
 
@@ -494,6 +521,193 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    // ---- Plugins page: row configuration (plugins.row.config) ----------------
+
+    const settingsStyles = {
+      page: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '10px', maxWidth: '520px' },
+      label: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px', fontWeight: 500 },
+      input: {
+        width: '96px',
+        boxSizing: 'border-box',
+        padding: '6px 10px',
+        borderRadius: '6px',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+      },
+      hint: { margin: 0, color: 'var(--dsw-alias-label-caption)', fontSize: '12px', lineHeight: 1.5 },
+      error: { margin: 0, color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px', lineHeight: 1.5 },
+      success: { margin: 0, color: 'var(--dsw-alias-state-success-primary)', fontSize: '12px', lineHeight: 1.5 },
+      actions: { display: 'flex', gap: '8px' },
+      button: {
+        padding: '5px 14px',
+        borderRadius: '6px',
+        cursor: 'pointer',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-button-primary-fill)',
+        color: '#ffffff',
+        fontSize: '13px',
+      },
+      buttonSecondary: {
+        padding: '5px 14px',
+        borderRadius: '6px',
+        cursor: 'pointer',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+      },
+    }
+
+    /**
+     * Write one maxOpenDrawers value through the page's Host-owned form.
+     * @returns {{ ok: true, value: number } | { ok: false, reason: string }}
+     */
+    async function saveMaxOpenDrawers(form, rawValue) {
+      const parsed = Number(String(rawValue ?? '').trim())
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_DRAWERS) {
+        return { ok: false, reason: 'invalid' }
+      }
+      if (form === undefined || form === null || typeof form.mutate !== 'function') {
+        return { ok: false, reason: 'unavailable' }
+      }
+      try {
+        const accepted = await form.mutate(
+          [{ op: 'set', path: ['maxOpenDrawers'], value: parsed }],
+          form.state && form.state.revision,
+        )
+        return accepted === true ? { ok: true, value: parsed } : { ok: false, reason: 'refused' }
+      } catch {
+        return { ok: false, reason: 'failed' }
+      }
+    }
+
+    /** Undo a user override so the value falls back to the composition default. */
+    async function resetMaxOpenDrawers(form) {
+      if (form === undefined || form === null || typeof form.mutate !== 'function') {
+        return { ok: false, reason: 'unavailable' }
+      }
+      try {
+        const accepted = await form.mutate(
+          [{ op: 'unset', path: ['maxOpenDrawers'] }],
+          form.state && form.state.revision,
+        )
+        return accepted === true ? { ok: true } : { ok: false, reason: 'refused' }
+      } catch {
+        return { ok: false, reason: 'failed' }
+      }
+    }
+
+    function isOverridden(snapshot) {
+      const user = snapshot && snapshot.user
+      return user !== null && typeof user === 'object'
+        && Object.prototype.hasOwnProperty.call(user, 'maxOpenDrawers')
+    }
+
+    function SettingsPage({ view, form, t }) {
+      const snapshot = form && form.state ? form.state : undefined
+      const accepted = snapshot !== undefined && snapshot.status === 'ready'
+        ? normalizeMaxOpenDrawers(snapshot.value && snapshot.value.maxOpenDrawers)
+        : 1
+      const [draft, setDraft] = React.useState(String(accepted))
+      const [notice, setNotice] = React.useState(null)
+      const [saving, setSaving] = React.useState(false)
+
+      React.useEffect(() => {
+        setDraft(String(accepted))
+      }, [accepted])
+
+      if (view === 'summary') {
+        return h('span', { 'data-css-compact-settings-summary': true },
+          safeT(t, 'settingsSummary', { count: accepted }))
+      }
+      if (snapshot === undefined) {
+        return h('p', { style: settingsStyles.hint, 'data-css-compact-settings': 'unavailable' },
+          safeT(t, 'settingsUnavailable'))
+      }
+      if (snapshot.status === 'loading') {
+        return h('p', { style: settingsStyles.hint, 'data-css-compact-settings': 'loading' },
+          safeT(t, 'settingsLoading'))
+      }
+      if (snapshot.status === 'unavailable') {
+        return h('p', { style: settingsStyles.hint, 'data-css-compact-settings': 'unavailable' },
+          safeT(t, 'settingsUnavailable'))
+      }
+
+      const overridden = isOverridden(snapshot)
+      const disabled = snapshot.writable !== true || saving
+
+      const submit = async () => {
+        if (disabled) return
+        setSaving(true)
+        setNotice(null)
+        const result = await saveMaxOpenDrawers(form, draft)
+        setSaving(false)
+        if (result.ok) {
+          setDraft(String(result.value))
+          setNotice('saved')
+        } else {
+          setNotice(result.reason)
+        }
+      }
+
+      const reset = async () => {
+        if (disabled || !overridden) return
+        setSaving(true)
+        setNotice(null)
+        const result = await resetMaxOpenDrawers(form)
+        setSaving(false)
+        setNotice(result.ok ? 'reset' : result.reason)
+      }
+
+      const noteText = notice === null ? null
+        : notice === 'saved' ? safeT(t, 'settingsSaved')
+          : notice === 'reset' ? safeT(t, 'settingsResetDone')
+            : notice === 'invalid' ? safeT(t, 'settingsInvalid')
+              : notice === 'unavailable' ? safeT(t, 'settingsUnavailable')
+                : safeT(t, 'settingsFailed')
+      const noteStyle = notice === 'saved' || notice === 'reset'
+        ? settingsStyles.success
+        : settingsStyles.error
+
+      return h('div', { style: settingsStyles.page, 'data-css-compact-settings': 'page' },
+        h('label', { htmlFor: 'css-compact-max-open-drawers', style: settingsStyles.label },
+          safeT(t, 'settingsLabel')),
+        h('input', {
+          id: 'css-compact-max-open-drawers',
+          type: 'number',
+          min: 1,
+          max: MAX_DRAWERS,
+          step: 1,
+          value: draft,
+          disabled,
+          'aria-describedby': 'css-compact-max-open-drawers-hint',
+          style: settingsStyles.input,
+          onChange: event => { setDraft(event.target.value); setNotice(null) },
+          onKeyDown: event => { if (event.key === 'Enter') void submit() },
+        }),
+        h('p', { id: 'css-compact-max-open-drawers-hint', style: settingsStyles.hint },
+          safeT(t, 'settingsHint')),
+        snapshot.writable !== true
+          ? h('p', { style: settingsStyles.hint }, safeT(t, 'settingsReadOnly'))
+          : null,
+        noteText === null ? null : h('p', { style: noteStyle, role: 'status' }, noteText),
+        h('div', { style: settingsStyles.actions },
+          h('button', {
+            type: 'button',
+            disabled,
+            style: settingsStyles.button,
+            onClick: () => { void submit() },
+          }, saving ? safeT(t, 'settingsSaving') : safeT(t, 'settingsSave')),
+          overridden ? h('button', {
+            type: 'button',
+            disabled,
+            style: settingsStyles.buttonSecondary,
+            onClick: () => { void reset() },
+          }, safeT(t, 'settingsReset')) : null))
+    }
+
     function useDrawerSnapshot(controller, sessionId) {
       const ref = React.useRef(null)
       if (ref.current === null
@@ -718,6 +932,10 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'uiConversation', 'locale'],
+      SettingsPage,
+      saveMaxOpenDrawers,
+      resetMaxOpenDrawers,
+      ROW_CONFIG_KEY,
       apply(ctx, config) {
         const controller = createDrawerController(config)
         for (const key of ['maxOpenDrawers']) {
@@ -748,6 +966,11 @@ window.__ModuleLoader__.load({
           key: NODE_KIND,
           locale: NS,
         }, makeBlockRow(controller)))
+        ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+          name: 'plugins.row.config',
+          key: ROW_CONFIG_KEY,
+          locale: NS,
+        }, SettingsPage))
       },
     }
   },

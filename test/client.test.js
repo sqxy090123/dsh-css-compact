@@ -114,6 +114,8 @@ function configRefs(values = {}) {
 function createHarness(config) {
   let definition
   let component
+  let settingsComponent
+  let settingsOptions
   const ctx = {
     effect(fn) {
       return fn()
@@ -136,14 +138,21 @@ function createHarness(config) {
         return callback()
       },
       register(options, value) {
-        assert.equal(options.key, 'css-compact-block')
-        component = value
+        if (options.name === 'plugins.row.config') {
+          assert.equal(options.key, 'dsh-css-compact#css-compact')
+          assert.equal(options.locale, 'css-compact')
+          settingsComponent = value
+          settingsOptions = options
+        } else {
+          assert.equal(options.key, 'css-compact-block')
+          component = value
+        }
         return () => {}
       },
     },
   }
   plugin.apply(ctx, config)
-  return { definition, component }
+  return { definition, component, settingsComponent, settingsOptions }
 }
 
 function buildNode(uuid, shadowedSeqs, definition) {
@@ -255,6 +264,146 @@ test('registers the Chat block definition and renderer', () => {
   assert.equal(definition.kind, 'css-compact-block')
   assert.equal(typeof component, 'function')
   assert.equal(typeof definition.match, 'function')
+})
+
+function walkNodes(node, visit) {
+  if (node === null || node === undefined || typeof node !== 'object') return
+  visit(node)
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) walkNodes(child, visit)
+  }
+}
+
+function nodesOf(tree, predicate) {
+  const found = []
+  walkNodes(tree, node => { if (predicate(node)) found.push(node) })
+  return found
+}
+
+function settingsForm(overrides = {}) {
+  const state = {
+    status: 'ready',
+    value: { maxOpenDrawers: 3 },
+    base: { maxOpenDrawers: 1 },
+    user: { maxOpenDrawers: 3 },
+    revision: 5,
+    writable: true,
+    ...overrides.state,
+  }
+  return {
+    state,
+    mutate: overrides.mutate ?? (async () => true),
+  }
+}
+
+test('registers the row configuration page for the Plugins page', () => {
+  const { settingsComponent, settingsOptions } = createHarness()
+  assert.equal(typeof settingsComponent, 'function')
+  assert.equal(settingsOptions.name, 'plugins.row.config')
+  assert.equal(settingsOptions.key, 'dsh-css-compact#css-compact')
+})
+
+test('renders the settings form with the accepted value, a save and a reset control', () => {
+  const { settingsComponent } = createHarness()
+  const t = key => key
+  const summary = renderComponent(settingsComponent, { view: 'summary', form: settingsForm(), t })
+  assert.equal(summary.type, 'span')
+
+  const tree = renderComponent(settingsComponent, { view: 'page', form: settingsForm(), t })
+  assert.equal(tree.props['data-css-compact-settings'], 'page')
+  const input = nodesOf(tree, node => node.type === 'input')[0]
+  assert.equal(input.props.type, 'number')
+  assert.equal(input.props.value, '3')
+  assert.equal(input.props.min, 1)
+  assert.equal(input.props.max, 20)
+  assert.equal(input.props.step, 1)
+  const buttons = nodesOf(tree, node => node.type === 'button')
+  assert.equal(buttons.length, 2)
+  assert.equal(buttons[0].children[0], 'Save')
+  assert.equal(buttons[1].children[0], 'Reset to default')
+
+  const noOverride = settingsForm({ state: { user: {} } })
+  const plain = renderComponent(settingsComponent, { view: 'page', form: noOverride, t })
+  assert.equal(nodesOf(plain, node => node.type === 'button').length, 1)
+})
+
+test('clicking Save submits the edited value through the Host form', async () => {
+  const { settingsComponent } = createHarness()
+  const calls = []
+  const form = settingsForm({
+    mutate: async (ops, revision) => {
+      calls.push({ ops, revision })
+      return true
+    },
+  })
+  const tree = renderComponent(settingsComponent, { view: 'page', form, t: key => key })
+  const save = nodesOf(tree, node => node.type === 'button')[0]
+  save.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], {
+    ops: [{ op: 'set', path: ['maxOpenDrawers'], value: 3 }],
+    revision: 5,
+  })
+})
+
+test('disables editing when the profile is read-only', () => {
+  const { settingsComponent } = createHarness()
+  const tree = renderComponent(settingsComponent, {
+    view: 'page',
+    form: settingsForm({ state: { writable: false } }),
+    t: key => key,
+  })
+  assert.equal(nodesOf(tree, node => node.type === 'input')[0].props.disabled, true)
+  for (const button of nodesOf(tree, node => node.type === 'button')) {
+    assert.equal(button.props.disabled, true)
+  }
+})
+
+test('saveMaxOpenDrawers validates input and reports Host outcomes', async () => {
+  const calls = []
+  const form = {
+    state: { revision: 11 },
+    mutate: async (ops, revision) => {
+      calls.push({ ops, revision })
+      return true
+    },
+  }
+  assert.deepEqual(await plugin.saveMaxOpenDrawers(form, '4'), { ok: true, value: 4 })
+  assert.deepEqual(calls[0], {
+    ops: [{ op: 'set', path: ['maxOpenDrawers'], value: 4 }],
+    revision: 11,
+  })
+  for (const bad of ['0', '21', '1.5', 'abc', '', ' 2 1 ']) {
+    assert.deepEqual(await plugin.saveMaxOpenDrawers(form, bad), { ok: false, reason: 'invalid' })
+  }
+  assert.equal(calls.length, 1)
+  assert.deepEqual(
+    await plugin.saveMaxOpenDrawers({ ...form, mutate: async () => false }, '2'),
+    { ok: false, reason: 'refused' },
+  )
+  assert.deepEqual(
+    await plugin.saveMaxOpenDrawers({ ...form, mutate: async () => { throw new Error('boom') } }, '2'),
+    { ok: false, reason: 'failed' },
+  )
+  assert.deepEqual(await plugin.saveMaxOpenDrawers(undefined, '2'), { ok: false, reason: 'unavailable' })
+})
+
+test('resetMaxOpenDrawers clears the user override', async () => {
+  const calls = []
+  const form = {
+    state: { revision: 3 },
+    mutate: async (ops, revision) => {
+      calls.push({ ops, revision })
+      return true
+    },
+  }
+  assert.deepEqual(await plugin.resetMaxOpenDrawers(form), { ok: true })
+  assert.deepEqual(calls[0], {
+    ops: [{ op: 'unset', path: ['maxOpenDrawers'] }],
+    revision: 3,
+  })
+  assert.deepEqual(await plugin.resetMaxOpenDrawers(null), { ok: false, reason: 'unavailable' })
 })
 
 test('places the block header before its first native row and hides the range while closed', () => {

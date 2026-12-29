@@ -82,14 +82,22 @@ dsh-css-compact
 | --- | --- | --- | --- |
 | `maxOpenDrawers` | 整数 `1`–`20` | `1` | 同一对话窗口最多同时展开的抽屉数。打开超过上限时，按打开顺序关闭最早的抽屉。 |
 
-在 DSH 的插件配置中修改 `css-compact` 行的 `config` 即可，例如：
+### 在设置界面中修改
+
+1. 打开 DSH 的 **插件** 页面，进入 **CSS 压缩折叠**（`dsh-css-compact`）。
+2. 在该插件的 `css-compact` 行点击 **配置**，打开设置页。
+3. 修改“同一对话窗口最多同时展开的压缩块数”，点击 **保存**。
+
+保存后 `maxOpenDrawers` 会立即对已打开的页面生效，无需刷新；把它调小会立刻收起最早打开的抽屉。界面修改会持久化到 profile 配置，重启后仍然有效。点击 **恢复默认** 可清除用户覆盖值，回到默认值 `1`。
+
+也可以在 profile 的插件配置中手动设置 `css-compact` 行的 `config`（与界面修改等价）：
 
 ```yaml
 config:
   maxOpenDrawers: 2
 ```
 
-`maxOpenDrawers` 声明为 volatile，修改后会同步到已打开的页面并立即生效；把 `maxOpenDrawers` 调小会立刻收起最早打开的抽屉。配置只影响当前 Client 会话的抽屉状态，不会写入会话日志。
+`maxOpenDrawers` 声明为 volatile，修改后会同步到已打开的页面并立即生效；配置只影响当前 Client 会话的抽屉状态，不会写入会话日志。
 
 旧版本的 `closeOnLeaveViewport`（移出视口自动收起）已移除：展开的抽屉会一直保持打开，直到你主动收起、打开超过上限的新抽屉，或离开该会话。
 
