@@ -4,7 +4,7 @@ GitHub 仓库：<https://github.com/sqxy090123/dsh-css-compact>
 
 npm 包名：`dsh-css-compact`
 
-> 当前状态：`dsh-css-compact@0.2.1` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.1`）。0.2.1 恢复了 `get_all_blocks` 工具（0.2.0 中误删），与 `find_block_before`（带 `limit` 上限）一起提供；不注入提示词。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
+> 当前状态：`dsh-css-compact@0.2.2` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.2`）。0.2.2 新增「插件 → CSS 压缩折叠 → 设置」界面配置 `maxOpenDrawers`（无需手改配置），并同步了 README 与工具描述；`get_all_blocks` 与 `find_block_before` 两个工具不变。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
 
 ## 发布前检查
 

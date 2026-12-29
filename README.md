@@ -4,7 +4,7 @@
 
 - 适配 DSH：`0.4.0-rc.1`（见[兼容性](#兼容性)）
 - GitHub：<https://github.com/sqxy090123/dsh-css-compact>
-- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.1）
+- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.2）
 
 ## 安装
 
