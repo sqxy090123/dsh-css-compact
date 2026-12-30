@@ -714,3 +714,96 @@ test('opening a block keeps its process groups visible', () => {
   assert.doesNotMatch(styleOf(tree), /\[data-chat-group-key="g-all"\]/)
   assert.match(styleOf(tree), /\[data-chat-node-key="k-assistant"\].*content-visibility:auto/)
 })
+
+test('refreshes the shared hide plan when the live node store changes in place', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const node = buildNode(uuid, [1, 2, 3], definition)
+  const map = makeNodes()
+  map.delete('k-old-block')
+  map.set('block-main', node)
+  const order = [...map.keys()]
+  let values = null
+  const store = {
+    get: key => map.get(key),
+    values: () => {
+      if (values === null) values = [...map.values()]
+      return values
+    },
+    invalidate: () => { values = null },
+  }
+  const render = () => renderBlock(component, definition, uuid, [1, 2, 3], { node, nodes: store, order })
+  let tree = render()
+  assert.match(styleOf(tree), /\[data-chat-node-key="k-user"\]/)
+  map.set('k-user', { ...map.get('k-user'), anchorSeq: 9 })
+  store.invalidate()
+  tree = render()
+  assert.doesNotMatch(styleOf(tree), /\[data-chat-node-key="k-user"\]/)
+})
+
+test('hides a process group when two blocks together hide all its members', () => {
+  const a = randomUUID()
+  const b = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const nodeA = buildNode(a, [1], definition)
+  const nodeB = buildNode(b, [2, 3], definition)
+  const nodes = makeNodes()
+  nodes.delete('k-old-block')
+  nodes.set('block-a', nodeA)
+  nodes.set('block-b', nodeB)
+  const order = [...nodes.keys()]
+  const groups = new Map([
+    ['g-split', {
+      key: 'g-split',
+      members: [{ kind: 'node', key: 'k-user' }, { kind: 'node', key: 'k-assistant' }],
+      data: {},
+    }],
+  ])
+  const groupedView = {
+    entries: [{ kind: 'group', key: 'g-split' }, { kind: 'node', key: 'k-outside' }],
+    groupSource: key => ({ getSnapshot: () => groups.get(key), subscribe: () => () => {} }),
+  }
+  const useConversation = selector => selector({
+    views: { grouped: target => (target === 'chat' ? groupedView : undefined) },
+  })
+  const treeA = renderBlock(component, definition, a, [1], { node: nodeA, nodes, order, useConversation })
+  const treeB = renderBlock(component, definition, b, [2, 3], { node: nodeB, nodes, order, useConversation })
+  const combined = styleOf(treeA) + '\n' + styleOf(treeB)
+  assert.match(combined, /\[data-chat-group-key="g-split"\]/)
+  assert.match(styleOf(treeA), /\[data-chat-node-key="k-user"\]/)
+  assert.match(styleOf(treeB), /\[data-chat-node-key="k-assistant"\]/)
+})
+
+test('refreshes the hide plan when a group changes members without new entries', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const node = buildNode(uuid, [1, 2, 3], definition)
+  const nodes = makeNodes()
+  nodes.delete('k-old-block')
+  nodes.set('block-main', node)
+  const order = [...nodes.keys()]
+  const groups = new Map([
+    ['g-one', {
+      key: 'g-one',
+      members: [{ kind: 'node', key: 'k-assistant' }, { kind: 'node', key: 'k-outside' }],
+      data: {},
+    }],
+  ])
+  const groupedView = {
+    entries: [{ kind: 'group', key: 'g-one' }],
+    groupSource: key => ({ getSnapshot: () => groups.get(key), subscribe: () => () => {} }),
+  }
+  const useConversation = selector => selector({
+    views: { grouped: target => (target === 'chat' ? groupedView : undefined) },
+  })
+  const render = () => renderBlock(component, definition, uuid, [1, 2, 3], { node, nodes, order, useConversation })
+  let tree = render()
+  assert.doesNotMatch(styleOf(tree), /g-one/)
+  groups.set('g-one', {
+    key: 'g-one',
+    members: [{ kind: 'node', key: 'k-assistant' }, { kind: 'node', key: 'k-tool' }],
+    data: {},
+  })
+  tree = render()
+  assert.match(styleOf(tree), /\[data-chat-group-key="g-one"\]/)
+})

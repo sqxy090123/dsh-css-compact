@@ -243,10 +243,25 @@ export function clearBlockCache(session) {
 }
 
 /** Keep the match visible and the returned text short. */
+function originalIndexFor(entry, at) {
+  if (at <= 0) return 0
+  if (entry.text.length === entry.lower.length) return at
+  let lowerLength = 0
+  let index = 0
+  while (index < entry.text.length) {
+    if (lowerLength >= at) return index
+    const char = String.fromCodePoint(entry.text.codePointAt(index))
+    lowerLength += char.toLowerCase().length
+    index += char.length
+  }
+  return entry.text.length
+}
+
 function matchItem(entry, at) {
   const base = { line: entry.line, text: entry.text, role: entry.role, seq: entry.seq }
   if (entry.text.length <= FIND_LINE_TEXT_MAX) return base
-  let start = Math.max(0, at - FIND_LINE_TEXT_LEAD)
+  const position = originalIndexFor(entry, at)
+  let start = Math.max(0, position - FIND_LINE_TEXT_LEAD)
   let end = Math.min(entry.text.length, start + FIND_LINE_TEXT_MAX)
   start = Math.max(0, end - FIND_LINE_TEXT_MAX)
   const prefix = start > 0 ? '…' : ''
@@ -297,18 +312,48 @@ export async function findMatchesInBlock(session, block, query, limit = FIND_MAT
   return result
 }
 
-/** Read a 1-based line window of one block, reusing the block line cache. */
-export async function readBlockLines(session, block, from, to) {
+/**
+ * Read a 1-based line window of one block, reusing the block line cache.
+ * Long lines are clipped to FIND_LINE_TEXT_MAX characters (textOffset 0) and
+ * the result is capped at maxChars characters. Lines the budget leaves out are
+ * reported with budgetExceeded/skipped so a caller never mistakes a partial
+ * window for the whole window.
+ */
+export async function readBlockLines(session, block, from, to, maxChars = FIND_RESULT_DEFAULT_CHARS) {
+  const budget = normalizeResultChars(maxChars)
   const lines = await linesOfBlock(session, block)
   const totalLines = lines.length
   const actualTo = Math.min(to, totalLines)
-  const slice = lines.slice(from - 1, actualTo).map(entry => ({
-    line: entry.line,
-    text: entry.text,
-    role: entry.role,
-    seq: entry.seq,
-  }))
-  return { lines: slice, totalLines, from, to: actualTo, truncated: totalLines > actualTo }
+  const slice = []
+  let used = 0
+  let budgetExceeded = false
+  let skipped = 0
+  for (const entry of lines.slice(from - 1, Math.max(from - 1, actualTo))) {
+    const clipped = entry.text.length > FIND_LINE_TEXT_MAX
+    const item = clipped
+      ? {
+          line: entry.line,
+          text: entry.text.slice(0, FIND_LINE_TEXT_MAX) + '…',
+          textOffset: 0,
+          role: entry.role,
+          seq: entry.seq,
+        }
+      : { line: entry.line, text: entry.text, role: entry.role, seq: entry.seq }
+    const size = JSON.stringify(item).length + 2
+    if (!budgetExceeded && slice.length > 0 && used + size > budget) budgetExceeded = true
+    if (budgetExceeded) {
+      skipped += 1
+      continue
+    }
+    slice.push(item)
+    used += size
+  }
+  const result = { lines: slice, totalLines, from, to: actualTo, truncated: totalLines > actualTo }
+  if (budgetExceeded) {
+    result.budgetExceeded = true
+    result.skipped = skipped
+  }
+  return result
 }
 
 /** Format the exact uuid-not-found diagnostic. */

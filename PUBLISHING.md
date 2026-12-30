@@ -4,7 +4,7 @@ GitHub 仓库：<https://github.com/sqxy090123/dsh-css-compact>
 
 npm 包名：`dsh-css-compact`
 
-> 当前状态：`dsh-css-compact@0.2.3` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.3`）。0.2.3 修复了工具查询的边界问题并新增 `get_block_lines`；详见 `latest_update.md`。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
+> 当前状态：`dsh-css-compact@0.2.4` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.4`）。0.2.4 适配 DSH `0.4.1-alpha.1`，并修复 `get_block_lines` 结果预算、隐藏计划缓存刷新与分组头隐藏问题；详见 `latest_update.md`。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
 
 ## 发布前检查
 

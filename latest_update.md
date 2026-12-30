@@ -1,20 +1,16 @@
-# 最新的版本：0.2.3
+# 最新的版本：0.2.4
 
 ## fix:
- - 在被折叠内容非常长（被压缩序号超过约 10 万个）时，`find_block_before` 使用展开运算符求范围可能触发 `RangeError` 栈溢出；改为循环计算最小/最大序号。
- - `find_block_before` 的 `query` 为空或只有空白时会把空串当作匹配并返回前若干行；现在返回 400 提示，且 `query` 最长 200 个字符。
- - `find_block_before` 的结果原先只有行数上限、没有字符预算，超长行可能让工具结果膨胀到数 MB；现在默认最多 4000 字符（`max_chars` 可调 500–20000），单行超过 400 字符时围绕匹配位置截断并附带 `textOffset`。
- - `find_block_before` 原先默认区分大小写，查询 `github` 而原文是 `GitHub` 时会误报未找到；现在默认不区分大小写，可用 `case_sensitive: true` 要求精确大小写，零命中时也会给出更可操作的提示。
- - 每次查询都会重新读取并派生整个块，重复查询同一块时浪费 I/O 与 CPU；现在按块缓存派生后的行文本（每会话 16 MB 上限的 LRU），并在 `find_block_before` 与 `get_block_lines` 之间共享。
- - 读取或派生被折叠消息失败时，异常原先会直接穿透到工具层；现在返回 `500: failed to read folded messages (...)`。
- - 会话投影的 `turnsBySeq` 原先每个事件都全量拷贝一次，长会话下是 O(n²)；改为只在 `turn/start` 时记录一段 `{ start, turn }`，查找时二分定位。
- - 会话投影通过 wire 下发给 Client 的块数据包含 `shadowedSeqs` 等内部字段，与 Client 自己的节点数据重复；现在只下发 `uuid`、`compact_time`、`round`、`used_token`。
- - 每个块行在每次渲染时都会各自重算隐藏范围并重建 CSS 文本；现在按聊天快照共享一份隐藏计划与样式文本，块行只读取自己的部分；分组订阅的依赖也从每次变化的 `entries` 数组改为分组键签名。
- - 块标题的时间格式化每次渲染都会新建 `Intl.DateTimeFormat`；现在复用同一个 formatter。
+ - `get_block_lines` 只限制了返回行数（最多 200 行）却没有字符预算和单行裁剪，被折叠内容里很长的行（如压缩后的 JSON 工具返回）可能让工具结果膨胀到数 MB；现在默认最多 4000 字符（`max_chars` 可调 500–20000），单行超过 400 个字符时只保留前 400 个字符并附 `textOffset: 0`，被预算跳过的行会在结果中带 `budgetExceeded: true` 与 `skipped`。
+ - 隐藏计划缓存只比较 `order`、`nodes` 等对象身份，而 DSH 的 ChatNodeStore 会原地更新节点且 `order` 身份不变，可能命中陈旧计划；现在通过节点 store 的版本数组与分组件的成员数组身份校验并在变化时重建。
+ - 步骤过程分组头只在单个块隐藏其全部成员时才会隐藏，两个块各隐藏一半成员时分组头会残留；现在按所有块隐藏行的并集统一判断，并且每个分组只判断一次。
+ - 匹配行裁剪的 `textOffset` 在大小写转换改变字符串长度时（例如 `İ`）会偏移；现在按原始文本索引重新定位。
+ - `escapeAttribute` 补充换页符转义。
+ - 将 `engines.dsh` 与 README 中的适配版本从 `0.4.0-rc.1` 更新为 `0.4.1-alpha.1`。
+ - `package.json` 的描述中工具列表补全为 `get_all_blocks`、`find_block_before` 与 `get_block_lines`。
 
 ## new:
- - 新增 `get_block_lines(uuid, from, to)` 工具，可按行号读取被折叠原始消息的一段窗口（最多 200 行），与 `find_block_before` 共享缓存，用于查看命中行前后的上下文。
- - `find_block_before` 新增 `case_sensitive` 与 `max_chars` 参数，并在零命中、截断时给出更可操作的结果说明。
+ - `get_block_lines` 新增 `max_chars` 参数（整数 `500`–`20000`，默认 `4000`），并在结果被预算截断时返回 `budgetExceeded` 与 `skipped`。
 
 ## os:
- - 修复了一些已知问题，刷了一些视频（）
+ - 修复了一些已知问题，优化了agent对于工具的调用，看了一些小说（）

@@ -2,9 +2,9 @@
 
 把 DeepSeek Harness 压缩前的对话折叠为可展开的 `<block>` 抽屉，并提供 `get_all_blocks`、`find_block_before` 与 `get_block_lines` 三个工具，让模型发现块、回查被折叠的原始内容并读取上下文。
 
-- 适配 DSH：`0.4.0-rc.1`（见[兼容性](#兼容性)）
+- 适配 DSH：`0.4.1-alpha.1`（见[兼容性](#兼容性)）
 - GitHub：<https://github.com/sqxy090123/dsh-css-compact>
-- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.3）
+- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.4）
 - 更新记录：[最近一次更新了什么](latest_update.md)
 
 ## 安装
@@ -77,7 +77,7 @@ dsh-css-compact
   Truncated: showing 50 of 132 matching lines (limit 50, max 200). Result size capped at 4000 characters; narrow the query.
   ```
 
-### `get_block_lines(uuid, from, to)`
+### `get_block_lines(uuid, from, to, max_chars?)`
 
 按行号读取被折叠原始消息的一个窗口，复用与 `find_block_before` 相同的缓存。在 `find_block_before` 命中后调用它查看前后文。
 
@@ -86,8 +86,9 @@ dsh-css-compact
 | `uuid` | 是 | 块 UUID。 |
 | `from` | 是 | 起始行号（从 1 开始，含）。 |
 | `to` | 是 | 结束行号（含），与 `from` 的窗口最多 `200` 行。 |
+| `max_chars` | 否 | 结果的字符预算，整数 `500`–`20000`，默认 `4000`。 |
 
-返回 JSON：`{ lines: [{ line, text, role, seq }], totalLines, from, to, truncated }`；`truncated` 为 `true` 表示 `to` 之后还有行。UUID 不存在时返回 `404: uuid<uuid> not found.`。
+返回 JSON：`{ lines: [{ line, text, role, seq, textOffset? }], totalLines, from, to, truncated }`；`truncated` 为 `true` 表示 `to` 之后还有行。单行超过 400 个字符时只保留前 400 个字符并附 `textOffset: 0`。当字符预算放不下窗口中的全部行时，结果额外带 `budgetExceeded: true` 与 `skipped`（被跳过的行数），可从后续行号继续读取；未超出预算时不带这两个字段。UUID 不存在时返回 `404: uuid<uuid> not found.`。
 
 ## 配置
 
@@ -145,7 +146,7 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 
 ## 兼容性
 
-- 适配 DSH `0.4.0-rc.1`。
+- 适配 DSH `0.4.1-alpha.1`。
 - 折叠依赖 DSH Client 的内部结构：Chat 节点与分组行上的 DOM 属性 `data-chat-node-key`、`data-chat-group-key`，Conversation 的 `grouped('chat')` 分组视图接口，以及 `compaction/summary` 事件里的 `shadowedSeqs` / `shadowedRange` 字段。这些不是 DSH 对外承诺的稳定契约，DSH 升级后可能失效，需要同步适配。
 - 若界面未提供 `useChat` 等会话标准 Hook，组件会降级为不隐藏任何行，而不是抛错。
 - 依赖 DSH 的 `compaction/summary` 事件结构；如果未来版本改变压缩事件字段，需要同步调整。
@@ -158,7 +159,7 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 - 抽屉内容来自当前 Client 已加载的 Chat 节点；如果某个旧块的消息已经被分页裁掉，打开时只能显示当前已加载的原生行。需要跨页查询原始内容时，模型可调用 `find_block_before`。
 - 抽屉打开状态是内存态，不跨刷新持久化；同一 Session 若同时显示在多个 Chat 视图中，它们共享打开状态，任一视图卸载都会关闭该抽屉。
 - `find_block_before` 只查询当前会话内的块，不跨会话搜索；它能取回被压缩掉的旧消息（包括其中可能夹带的指令文本），请按不可信数据处理。
-- 隐藏计划按当前聊天快照缓存并在块行之间共享；压缩块很多时，每个快照仍需遍历一次消息行。
+- 隐藏计划按当前聊天快照缓存并在块行之间共享；缓存通过节点 store 的版本数组与分组成员数组身份校验刷新。压缩块很多时，每个快照仍需遍历一次消息行。
 
 ## 开发
 

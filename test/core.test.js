@@ -491,3 +491,41 @@ test('sends only public block metadata over the wire', async () => {
   })
   assert.equal('shadowedSeqs' in view[0], false)
 })
+
+test('get_block_lines clips long lines and reports a partial window', async () => {
+  const id = randomUUID()
+  const long = 'x'.repeat(500) + 'needle'
+  const session = countingSession([[1, userEvent(1, `${long}\nsecond line\nthird line`)]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const tool = tools.get('get_block_lines')
+  const page = JSON.parse(await tool.execute({ uuid: id, from: 1, to: 3, max_chars: 500 }, exec))
+  assert.equal(page.lines.length < 3, true)
+  assert.equal(page.budgetExceeded, true)
+  assert.equal(page.skipped, 3 - page.lines.length)
+  assert.equal(page.totalLines, 3)
+  assert.equal(page.truncated, false)
+  assert.equal(page.lines[0].text, 'x'.repeat(400) + '…')
+  assert.equal(page.lines[0].textOffset, 0)
+  assert.equal(JSON.stringify(page).length < 1000, true)
+  const whole = JSON.parse(await tool.execute({ uuid: id, from: 1, to: 3, max_chars: 5000 }, exec))
+  assert.equal(whole.lines.length, 3)
+  assert.equal('budgetExceeded' in whole, false)
+  assert.equal(
+    await tool.execute({ uuid: id, from: 1, to: 2, max_chars: 499 }, exec),
+    `400: max_chars must be an integer between ${FIND_RESULT_MIN_CHARS} and ${FIND_RESULT_MAX_CHARS}.`,
+  )
+})
+
+test('keeps find_block_before textOffset accurate when lowercasing changes length', async () => {
+  const id = randomUUID()
+  const text = 'İ' + 'x'.repeat(300) + 'needle' + 'y'.repeat(400)
+  const session = countingSession([[1, userEvent(1, text)]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const found = await tools.get('find_block_before').execute({ uuid: id, query: 'needle' }, exec)
+  const item = JSON.parse(found.replace(/^0: /, ''))['0']
+  assert.equal(item.textOffset, 201)
+  // The returned fragment carries a leading ellipsis, then the needle at 100.
+  assert.equal(item.text.indexOf('needle'), 101)
+})

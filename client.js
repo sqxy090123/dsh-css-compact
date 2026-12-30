@@ -300,6 +300,7 @@ window.__ModuleLoader__.load({
         .replace(/"/g, '\\"')
         .replace(/\r/g, '\\d ')
         .replace(/\n/g, '\\a ')
+        .replace(/\f/g, '\\c ')
     }
 
     // Compaction markers stay visible next to each block header.
@@ -418,13 +419,17 @@ window.__ModuleLoader__.load({
       return ranges
     }
 
+    const EMPTY_MEMBERS = Object.freeze([])
+
     /**
      * Step-process groups render their header outside any node-keyed row, so a
      * closed block has to hide a whole group whose member rows are all hidden.
+     * Returns the group records (key and members) so a caller can pick which
+     * block's stylesheet carries the group rule.
      */
-    function hiddenGroupKeysOf(groupedView, entries, hiddenKeys) {
+    function hiddenGroupsOf(groupedView, entries, hiddenKeys) {
       if (groupedView === undefined || groupedView === null || !Array.isArray(entries)) return []
-      const hidden = new Set(hiddenKeys)
+      const hidden = hiddenKeys instanceof Set ? hiddenKeys : new Set(hiddenKeys)
       const result = []
       for (const entry of entries) {
         if (entry === undefined || entry === null || entry.kind !== 'group') continue
@@ -434,11 +439,48 @@ window.__ModuleLoader__.load({
         } catch {
           group = undefined
         }
-        const members = group && Array.isArray(group.members) ? group.members : []
+        const members = group && Array.isArray(group.members) ? group.members : EMPTY_MEMBERS
         if (members.length === 0) continue
-        if (members.every(member => hidden.has(member.key))) result.push(entry.key)
+        if (members.every(member => hidden.has(member.key))) result.push({ key: entry.key, members })
       }
       return result
+    }
+
+    /** Identity of each group's member array; a membership change replaces the array. */
+    function groupMemberArrays(groupedView, entries) {
+      const result = []
+      if (groupedView === undefined || groupedView === null || !Array.isArray(entries)) return result
+      for (const entry of entries) {
+        if (entry === undefined || entry === null || entry.kind !== 'group') continue
+        let group
+        try {
+          group = groupedView.groupSource(entry.key)?.getSnapshot?.()
+        } catch {
+          group = undefined
+        }
+        result.push(group && Array.isArray(group.members) ? group.members : EMPTY_MEMBERS)
+      }
+      return result
+    }
+
+    function sameMemberArrays(left, right) {
+      if (left.length !== right.length) return false
+      for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) return false
+      }
+      return true
+    }
+
+    /**
+     * Identity of the live node store's cached array. DSH's ChatNodeStore
+     * mutates in place and keeps `order` unchanged when members do not move,
+     * so this array is the cheap freshness signal: it is replaced whenever a
+     * node is replaced (content, anchor, kind, visibility or location).
+     */
+    function nodeValues(nodes) {
+      if (nodes === undefined || nodes === null || typeof nodes.values !== 'function') return undefined
+      const values = nodes.values()
+      return Array.isArray(values) ? values : undefined
     }
 
     /** Non-subscribing selector used when the conversation standard hook is absent. */
@@ -514,9 +556,11 @@ window.__ModuleLoader__.load({
         const range = blockRange(block.data)
         if (range !== null) openRanges.push({ range, limit: blockLimit(block.data) })
       }
-      const styleByUuid = new Map()
+      const hiddenByUuid = new Map()
+      const contentByUuid = new Map()
+      const hiddenUnion = new Set()
+      const ownerByHiddenKey = new Map()
       for (const block of blocks) {
-        const open = openSet.has(block.uuid)
         const range = blockRange(block.data)
         const hidden = []
         const content = []
@@ -535,14 +579,38 @@ window.__ModuleLoader__.load({
                 break
               }
             }
-            if (!covered) hidden.push(key)
+            if (covered) continue
+            hidden.push(key)
+            hiddenUnion.add(key)
+            if (!ownerByHiddenKey.has(key)) ownerByHiddenKey.set(key, block.uuid)
           }
         }
+        hiddenByUuid.set(block.uuid, hidden)
+        contentByUuid.set(block.uuid, content)
+      }
+      // A group header is hidden once, from the union of every block's hidden
+      // rows, so two blocks that each hide half of a group hide the header too.
+      const groupKeysByUuid = new Map()
+      for (const group of hiddenGroupsOf(groupedView, groupedEntries, hiddenUnion)) {
+        let owner
+        for (const member of group.members) {
+          owner = ownerByHiddenKey.get(member.key)
+          if (owner !== undefined) break
+        }
+        if (owner === undefined) owner = blocks[0]?.uuid
+        if (owner === undefined) continue
+        const list = groupKeysByUuid.get(owner)
+        if (list === undefined) groupKeysByUuid.set(owner, [group.key])
+        else list.push(group.key)
+      }
+      const styleByUuid = new Map()
+      for (const block of blocks) {
+        const open = openSet.has(block.uuid)
         styleByUuid.set(block.uuid, buildStyleText(
           block.uuid,
-          hidden,
-          open ? content : [],
-          hiddenGroupKeysOf(groupedView, groupedEntries, hidden),
+          hiddenByUuid.get(block.uuid) ?? [],
+          open ? (contentByUuid.get(block.uuid) ?? []) : [],
+          groupKeysByUuid.get(block.uuid) ?? [],
         ))
       }
       return styleByUuid
@@ -550,17 +618,29 @@ window.__ModuleLoader__.load({
 
     function sessionStyleText(order, nodes, openOrder, groupedView, groupedEntries, uuid, open, data) {
       if (Array.isArray(order) && nodes !== undefined) {
+        const values = nodeValues(nodes)
+        const groupMembers = groupMemberArrays(groupedView, groupedEntries)
         const entry = sessionPlanCache.get(order)
         if (entry !== undefined
           && entry.nodes === nodes
+          && entry.values === values
           && entry.openOrder === openOrder
           && entry.groupedView === groupedView
-          && entry.groupedEntries === groupedEntries) {
+          && entry.groupedEntries === groupedEntries
+          && sameMemberArrays(entry.groupMembers, groupMembers)) {
           const cached = entry.styleByUuid.get(uuid)
           if (cached !== undefined) return cached
         } else {
           const styleByUuid = buildSessionPlan(order, nodes, openOrder, groupedView, groupedEntries)
-          sessionPlanCache.set(order, { nodes, openOrder, groupedView, groupedEntries, styleByUuid })
+          sessionPlanCache.set(order, {
+            nodes,
+            values,
+            openOrder,
+            groupedView,
+            groupedEntries,
+            groupMembers,
+            styleByUuid,
+          })
           const cached = styleByUuid.get(uuid)
           if (cached !== undefined) return cached
         }
@@ -573,7 +653,12 @@ window.__ModuleLoader__.load({
       }
       const hiddenKeys = computeHiddenKeys(order, nodes, data, openRanges)
       const contentKeys = open ? collectBlockKeys(order, nodes, data) : []
-      return buildStyleText(uuid, hiddenKeys, contentKeys, hiddenGroupKeysOf(groupedView, groupedEntries, hiddenKeys))
+      return buildStyleText(
+        uuid,
+        hiddenKeys,
+        contentKeys,
+        hiddenGroupsOf(groupedView, groupedEntries, hiddenKeys).map(group => group.key),
+      )
     }
 
     function BlockIcon() {
