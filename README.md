@@ -1,10 +1,11 @@
 # dsh-css-compact
 
-把 DeepSeek Harness 压缩前的对话折叠为可展开的 `<block>` 抽屉，并提供 `get_all_blocks` 与 `find_block_before` 两个工具，让模型发现块并回查被折叠的原始内容。
+把 DeepSeek Harness 压缩前的对话折叠为可展开的 `<block>` 抽屉，并提供 `get_all_blocks`、`find_block_before` 与 `get_block_lines` 三个工具，让模型发现块、回查被折叠的原始内容并读取上下文。
 
 - 适配 DSH：`0.4.0-rc.1`（见[兼容性](#兼容性)）
 - GitHub：<https://github.com/sqxy090123/dsh-css-compact>
-- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.2）
+- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.3）
+- 更新记录：[最近一次更新了什么](latest_update.md)
 
 ## 安装
 
@@ -30,7 +31,7 @@ dsh-css-compact
 
 ## 模型工具
 
-插件注册 2 个模型工具，不向模型注入任何提示词，也不要求模型在压缩后额外调用工具。
+插件注册 3 个模型工具，不向模型注入任何提示词，也不要求模型在压缩后额外调用工具。
 
 当用户提到过往对话、而相关内容可能已被压缩（只剩摘要）时，模型应**先**调用 `get_all_blocks` 取得块 UUID，再用 `find_block_before` 回查原始消息，而不是只凭摘要或记忆回答。
 
@@ -50,29 +51,43 @@ dsh-css-compact
 
 没有块时返回 `{}`。`find_block_before` 的 `uuid` 参数应取自这里（或界面上的 `<block>` 标题）。
 
-### `find_block_before(uuid, query, limit?)`
+### `find_block_before(uuid, query, case_sensitive?, limit?, max_chars?)`
 
-在被折叠的原始消息里按行查找精确子串（区分大小写，单行子串）。
+在被折叠的原始消息里按行查找子串；默认不区分大小写，可按行读取上下文。
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `uuid` | 是 | 块 UUID，取自 `get_all_blocks` 或界面上的 `<block>` 标题。 |
-| `query` | 是 | 要查找的精确、区分大小写的单行子串。 |
+| `query` | 是 | 要查找的单行子串，`1`–`200` 个字符，不能为空。 |
+| `case_sensitive` | 否 | `true` 时区分大小写；默认 `false`。 |
 | `limit` | 否 | 返回的最大匹配行数，整数 `1`–`200`，默认 `50`。 |
+| `max_chars` | 否 | 结果的字符预算，整数 `500`–`20000`，默认 `4000`。 |
 
 返回格式：
 
 - UUID 不存在：`404: uuid<uuid> not found.`
-- UUID 存在但 query 不存在：`0: query<query> not found in uuid<uuid>`
+- UUID 存在但 query 不存在：`0: query<query> not found in uuid<uuid> (matching is case-insensitive by default; try a shorter keyword).`
 - 找到：
   ```
   0: {"0":{"line":12,"text":"原始消息中的这一行","role":"user","seq":34}}
   ```
-  `line` 是块内从 1 开始的累计行号，`text` 是匹配行，`role` 是消息角色，`seq` 是原始事件序号。
-- 匹配行超过 `limit` 时返回前 `limit` 行，并在第二行追加：
+  `line` 是块内从 1 开始的累计行号，`text` 是匹配行，`role` 是消息角色，`seq` 是原始事件序号。单行超过 400 个字符时，`text` 只保留匹配位置附近的一段（两端可能带 `…`），并附 `textOffset` 表示该片段在原行中的起始偏移。
+- 匹配行超过 `limit` 或结果超过 `max_chars` 时，只返回能放下的部分，并在第二行追加：
   ```
-  Truncated: showing 50 of 132 matching lines (limit 50, max 200). Narrow the query or raise limit.
+  Truncated: showing 50 of 132 matching lines (limit 50, max 200). Result size capped at 4000 characters; narrow the query.
   ```
+
+### `get_block_lines(uuid, from, to)`
+
+按行号读取被折叠原始消息的一个窗口，复用与 `find_block_before` 相同的缓存。在 `find_block_before` 命中后调用它查看前后文。
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `uuid` | 是 | 块 UUID。 |
+| `from` | 是 | 起始行号（从 1 开始，含）。 |
+| `to` | 是 | 结束行号（含），与 `from` 的窗口最多 `200` 行。 |
+
+返回 JSON：`{ lines: [{ line, text, role, seq }], totalLines, from, to, truncated }`；`truncated` 为 `true` 表示 `to` 之后还有行。UUID 不存在时返回 `404: uuid<uuid> not found.`。
 
 ## 配置
 
@@ -103,7 +118,7 @@ config:
 
 ## 名称说明
 
-插件名与配置 id 沿用 `dsh-css-compact` / `css-compact`。折叠本身靠 CSS 隐藏 Chat 流里的 DOM 行，不改写会话日志；除此之外它只注册 `get_all_blocks` 与 `find_block_before` 两个模型工具。
+插件名与配置 id 沿用 `dsh-css-compact` / `css-compact`。折叠本身靠 CSS 隐藏 Chat 流里的 DOM 行，不改写会话日志；除此之外它只注册 `get_all_blocks`、`find_block_before` 与 `get_block_lines` 三个模型工具。
 
 ## 工作原理
 
@@ -143,7 +158,7 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 - 抽屉内容来自当前 Client 已加载的 Chat 节点；如果某个旧块的消息已经被分页裁掉，打开时只能显示当前已加载的原生行。需要跨页查询原始内容时，模型可调用 `find_block_before`。
 - 抽屉打开状态是内存态，不跨刷新持久化；同一 Session 若同时显示在多个 Chat 视图中，它们共享打开状态，任一视图卸载都会关闭该抽屉。
 - `find_block_before` 只查询当前会话内的块，不跨会话搜索；它能取回被压缩掉的旧消息（包括其中可能夹带的指令文本），请按不可信数据处理。
-- 每个压缩块在聊天更新时都会重新扫描一遍已加载的消息行；压缩块很多时可能有额外开销。
+- 隐藏计划按当前聊天快照缓存并在块行之间共享；压缩块很多时，每个快照仍需遍历一次消息行。
 
 ## 开发
 
@@ -155,7 +170,7 @@ npm run pack:check
 主要文件：
 
 - `index.js`：Host 插件入口，导出 `apply` 与 `Config`。
-- `host.js`：Host 工具 `get_all_blocks`、`find_block_before` 与会话投影登记。
+- `host.js`：Host 工具 `get_all_blocks`、`find_block_before`、`get_block_lines` 与会话投影登记。
 - `config.js`：`maxOpenDrawers` 的 Schemastery Config。
 - `core.js`：投影、块生成、文本搜索与结果截断等纯逻辑。
 - `client.js`：Chat 块节点、抽屉状态管理、原生行显隐与视口跳过绘制规则。

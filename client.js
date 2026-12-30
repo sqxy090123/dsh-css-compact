@@ -453,22 +453,127 @@ window.__ModuleLoader__.load({
       return selector({ order: [], nodes: EMPTY_NODE_STORE })
     }
 
+    let cachedTimeFormatter
+
     function formatTime(value) {
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return String(value ?? '')
       try {
-        return new Intl.DateTimeFormat(undefined, {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false,
-        }).format(date)
+        if (cachedTimeFormatter === undefined) {
+          cachedTimeFormatter = new Intl.DateTimeFormat(undefined, {
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+          })
+        }
+        return cachedTimeFormatter.format(date)
       } catch {
         return date.toISOString()
       }
+    }
+
+    function buildStyleText(uuid, hiddenKeys, contentKeys, hiddenGroupKeys) {
+      const hideSelector = hiddenKeys
+        .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
+        .concat(hiddenGroupKeys.map(key => `[data-chat-group-key="${escapeAttribute(key)}"]`))
+        .join(',')
+      const contentSelector = contentKeys
+        .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
+        .join(',')
+      const blockSelector = `[data-css-compact-block="${escapeAttribute(uuid)}"]`
+      return [
+        hideSelector === '' ? '' : `${hideSelector}{display:none!important}`,
+        // Open drawers reuse the native Chat renderers. Only rows near the
+        // viewport are laid out and painted; off-screen rows stay skipped.
+        contentSelector === '' ? '' : `${contentSelector}{content-visibility:auto;contain-intrinsic-size:auto 120px}`,
+        `${blockSelector} .css-compact-header:hover{background:var(--dsw-alias-bg-layer-2)}`,
+        `${blockSelector} .css-compact-header:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
+        `${blockSelector} .css-compact-header:active{background:var(--dsw-alias-bg-layer-2)}`,
+      ].filter(Boolean).join('\n')
+    }
+
+    // One hide plan per chat snapshot, shared by every block row in that
+    // snapshot. Without this each block row recomputes its own ranges, hidden
+    // keys and CSS text, which multiplies work by the number of blocks.
+    const sessionPlanCache = new WeakMap()
+
+    function buildSessionPlan(order, nodes, openOrder, groupedView, groupedEntries) {
+      const openSet = new Set(Array.isArray(openOrder) ? openOrder : [])
+      const blocks = []
+      for (const key of order) {
+        const node = nodes.get(key)
+        if (node !== undefined && node.kind === NODE_KIND) blocks.push({ uuid: node.data?.uuid, data: node.data })
+      }
+      const openRanges = []
+      for (const block of blocks) {
+        if (!openSet.has(block.uuid)) continue
+        const range = blockRange(block.data)
+        if (range !== null) openRanges.push({ range, limit: blockLimit(block.data) })
+      }
+      const styleByUuid = new Map()
+      for (const block of blocks) {
+        const open = openSet.has(block.uuid)
+        const range = blockRange(block.data)
+        const hidden = []
+        const content = []
+        if (range !== null) {
+          const limit = blockLimit(block.data)
+          for (const key of order) {
+            const node = nodes.get(key)
+            if (node === undefined || node.kind === NODE_KIND || node.visibility === 'hidden') continue
+            if (COMPACTION_MARKER_KINDS.has(node.kind)) continue
+            if (!belongsToBlock(node, range, limit)) continue
+            content.push(key)
+            let covered = false
+            for (const openRange of openRanges) {
+              if (belongsToBlock(node, openRange.range, openRange.limit)) {
+                covered = true
+                break
+              }
+            }
+            if (!covered) hidden.push(key)
+          }
+        }
+        styleByUuid.set(block.uuid, buildStyleText(
+          block.uuid,
+          hidden,
+          open ? content : [],
+          hiddenGroupKeysOf(groupedView, groupedEntries, hidden),
+        ))
+      }
+      return styleByUuid
+    }
+
+    function sessionStyleText(order, nodes, openOrder, groupedView, groupedEntries, uuid, open, data) {
+      if (Array.isArray(order) && nodes !== undefined) {
+        const entry = sessionPlanCache.get(order)
+        if (entry !== undefined
+          && entry.nodes === nodes
+          && entry.openOrder === openOrder
+          && entry.groupedView === groupedView
+          && entry.groupedEntries === groupedEntries) {
+          const cached = entry.styleByUuid.get(uuid)
+          if (cached !== undefined) return cached
+        } else {
+          const styleByUuid = buildSessionPlan(order, nodes, openOrder, groupedView, groupedEntries)
+          sessionPlanCache.set(order, { nodes, openOrder, groupedView, groupedEntries, styleByUuid })
+          const cached = styleByUuid.get(uuid)
+          if (cached !== undefined) return cached
+        }
+      }
+      // Fallback for a block row that is not present in the current order/nodes.
+      const openRanges = rangesOfOpenBlocks(order, nodes, openOrder)
+      if (open) {
+        const currentRange = blockRange(data)
+        if (currentRange !== null) openRanges.push({ range: currentRange, limit: blockLimit(data) })
+      }
+      const hiddenKeys = computeHiddenKeys(order, nodes, data, openRanges)
+      const contentKeys = open ? collectBlockKeys(order, nodes, data) : []
+      return buildStyleText(uuid, hiddenKeys, contentKeys, hiddenGroupKeysOf(groupedView, groupedEntries, hiddenKeys))
     }
 
     function BlockIcon() {
@@ -750,44 +855,30 @@ window.__ModuleLoader__.load({
         ))
         const order = useChatHook(snapshotValue => snapshotValue.order)
         const nodes = useChatHook(snapshotValue => snapshotValue.nodes)
-        const openRanges = rangesOfOpenBlocks(order, nodes, snapshot.openOrder)
-        if (open) {
-          const currentRange = blockRange(data)
-          if (currentRange !== null) openRanges.push({ range: currentRange, limit: blockLimit(data) })
-        }
-        const hiddenKeys = computeHiddenKeys(order, nodes, data, openRanges)
-        const contentKeys = open ? collectBlockKeys(order, nodes, data) : []
-        const hiddenGroupKeys = hiddenGroupKeysOf(groupedView, groupedEntries, hiddenKeys)
-        const hideSelector = hiddenKeys
-          .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
-          .concat(hiddenGroupKeys.map(key => `[data-chat-group-key="${escapeAttribute(key)}"]`))
-          .join(',')
-        const contentSelector = contentKeys
-          .map(key => `[data-chat-node-key="${escapeAttribute(key)}"]`)
-          .join(',')
-        const blockSelector = `[data-css-compact-block="${escapeAttribute(uuid)}"]`
-        const styleText = [
-          hideSelector === '' ? '' : `${hideSelector}{display:none!important}`,
-          // Open drawers reuse the native Chat renderers. Only rows near the
-          // viewport are laid out and painted; off-screen rows stay skipped.
-          contentSelector === '' ? '' : `${contentSelector}{content-visibility:auto;contain-intrinsic-size:auto 120px}`,
-          `${blockSelector} .css-compact-header:hover{background:var(--dsw-alias-bg-layer-2)}`,
-          `${blockSelector} .css-compact-header:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
-          `${blockSelector} .css-compact-header:active{background:var(--dsw-alias-bg-layer-2)}`,
-        ].filter(Boolean).join('\n')
+        const styleText = sessionStyleText(
+          order, nodes, snapshot.openOrder, groupedView, groupedEntries, uuid, open, data,
+        )
 
         const blockRef = React.useRef(null)
         // Group membership updates (a member joining or leaving a step-process
         // group) can arrive without a new order array; subscribe to every group.
+        const groupKeys = []
+        if (Array.isArray(groupedEntries)) {
+          for (const entry of groupedEntries) {
+            if (entry !== undefined && entry !== null && entry.kind === 'group') groupKeys.push(entry.key)
+          }
+        }
+        const groupKeySignature = groupKeys.join('\u0001')
+        const groupKeysRef = React.useRef(groupKeys)
+        groupKeysRef.current = groupKeys
         const [, bumpGroupRevision] = React.useState(0)
         React.useEffect(() => {
           if (groupedView === undefined || groupedView === null || !Array.isArray(groupedEntries)) return undefined
           const disposers = []
-          for (const entry of groupedEntries) {
-            if (entry === undefined || entry === null || entry.kind !== 'group') continue
+          for (const key of groupKeysRef.current) {
             let source
             try {
-              source = groupedView.groupSource(entry.key)
+              source = groupedView.groupSource(key)
             } catch {
               source = undefined
             }
@@ -805,7 +896,7 @@ window.__ModuleLoader__.load({
               }
             }
           }
-        }, [groupedView, groupedEntries])
+        }, [groupedView, groupKeySignature])
 
         // An opened drawer stays open until the reader closes it, opens more
         // drawers than maxOpenDrawers allows, or leaves the conversation.

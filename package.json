@@ -1,6 +1,6 @@
 {
   "name": "dsh-css-compact",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "type": "module",
   "description": "把 DSH 压缩前的对话折叠为可展开的 <block> 抽屉，并提供 get_all_blocks 与 find_block_before 工具回查被折叠内容。",
   "license": "MIT",
@@ -42,6 +42,7 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "latest_update.md",
     "LICENSE"
   ],
   "scripts": {

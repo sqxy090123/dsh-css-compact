@@ -2,10 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
+  BLOCK_LINES_MAX_WINDOW,
   FIND_MATCH_DEFAULT_LIMIT,
   FIND_MATCH_MAX_LIMIT,
+  FIND_QUERY_MAX_LENGTH,
+  FIND_RESULT_MAX_CHARS,
+  FIND_RESULT_MIN_CHARS,
   PROJECTION_KEY,
   applyProjection,
+  clearBlockCache,
   findMatchesInBlock,
   foundMatches,
   initialProjectionState,
@@ -13,6 +18,7 @@ import {
   messageText,
   normalizeMatchLimit,
   queryNotFound,
+  readBlockLines,
   uuidNotFound,
 } from '../core.js'
 import { apply } from '../host.js'
@@ -153,7 +159,7 @@ test('searches original folded messages and reports exact line numbers', async (
   })
   assert.equal(foundMatches(result.matches), `0: ${JSON.stringify(result.matches)}`)
   assert.equal(uuidNotFound('abc'), '404: uuidabc not found.')
-  assert.equal(queryNotFound('abc', 'needle'), '0: queryneedle not found in uuidabc')
+  assert.equal(queryNotFound('abc', 'needle').startsWith('0: queryneedle not found in uuidabc'), true)
 })
 
 test('caps returned matching lines and reports truncation', async () => {
@@ -224,7 +230,7 @@ test('registers get_all_blocks and find_block_before and never injects prompt me
     },
   }
   await apply(ctx)
-  assert.deepEqual([...tools.keys()], ['get_all_blocks', 'find_block_before'])
+  assert.deepEqual([...tools.keys()], ['get_all_blocks', 'find_block_before', 'get_block_lines'])
 
   const session = searchSession([
     [1, userEvent(1, 'needle question')],
@@ -251,4 +257,237 @@ test('registers get_all_blocks and find_block_before and never injects prompt me
   assert.equal(await tool.execute({ uuid: id, query: 'needle', limit: 500 }, exec), `400: limit must be an integer between 1 and ${FIND_MATCH_MAX_LIMIT}.`)
   const capped = await tool.execute({ uuid: id, query: 'needle', limit: 1 }, exec)
   assert.equal(capped, `0: ${JSON.stringify({ 0: { line: 1, text: 'needle question', role: 'user', seq: 1 } })}`)
+})
+
+function blockState(id, shadowedSeqs) {
+  return feed([
+    { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } },
+    userEvent(1, 'x'),
+    summaryEvent(3, id, shadowedSeqs, 50, 2000),
+  ])
+}
+
+function hostHarness(state, session) {
+  const tools = new Map()
+  const box = { definition: undefined }
+  const ctx = {
+    effect(fn) {
+      return fn()
+    },
+    sessionProjections: {
+      async register(def) {
+        box.definition = def
+        return { stateOf() { return state } }
+      },
+    },
+    tools: {
+      register(tool) {
+        tools.set(tool.name, tool)
+        return () => tools.delete(tool.name)
+      },
+    },
+    on() {
+      throw new Error('css-compact must not listen for agent/pre-step')
+    },
+  }
+  return { ctx, tools, box, exec: { agent: { session } } }
+}
+
+function countingSession(entries) {
+  const events = new Map(entries)
+  return {
+    reads: 0,
+    async readEvents() {
+      this.reads += 1
+      return [...events.values()]
+    },
+    deriveEventMessage(event) {
+      return event.type === 'user/message' ? event.data : event.data.message
+    },
+  }
+}
+
+test('validates query, case flag and max_chars', async () => {
+  const id = randomUUID()
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), searchSession([[1, userEvent(1, 'needle')]]))
+  await apply(ctx)
+  const tool = tools.get('find_block_before')
+  const tooLong = 'x'.repeat(FIND_QUERY_MAX_LENGTH + 1)
+  for (const bad of ['', '   ', tooLong]) {
+    assert.equal(
+      await tool.execute({ uuid: id, query: bad }, exec),
+      `400: query must be a non-empty string of at most ${FIND_QUERY_MAX_LENGTH} characters.`,
+    )
+  }
+  assert.equal(
+    await tool.execute({ uuid: id, query: 'needle', case_sensitive: 'yes' }, exec),
+    '400: case_sensitive must be a boolean.',
+  )
+  assert.equal(
+    await tool.execute({ uuid: id, query: 'needle', max_chars: FIND_RESULT_MIN_CHARS - 1 }, exec),
+    `400: max_chars must be an integer between ${FIND_RESULT_MIN_CHARS} and ${FIND_RESULT_MAX_CHARS}.`,
+  )
+  assert.equal(
+    await tool.execute({ uuid: id, query: 'needle', max_chars: FIND_RESULT_MAX_CHARS + 1 }, exec),
+    `400: max_chars must be an integer between ${FIND_RESULT_MIN_CHARS} and ${FIND_RESULT_MAX_CHARS}.`,
+  )
+})
+
+test('matches case-insensitively by default and exactly when asked', async () => {
+  const session = searchSession([[1, userEvent(1, 'Hello GitHub\nSecond line')]])
+  const insensitive = await findMatchesInBlock(session, { shadowedSeqs: [1] }, 'github')
+  assert.equal(insensitive.total, 1)
+  assert.equal(insensitive.matches[0].text, 'Hello GitHub')
+  const exactMiss = await findMatchesInBlock(session, { shadowedSeqs: [1] }, 'github', 50, { caseSensitive: true })
+  assert.equal(exactMiss.total, 0)
+  const exactHit = await findMatchesInBlock(session, { shadowedSeqs: [1] }, 'GitHub', 50, { caseSensitive: true })
+  assert.equal(exactHit.total, 1)
+})
+
+test('clips long matching lines around the match and reports textOffset', async () => {
+  const line = 'a'.repeat(500) + 'needle' + 'b'.repeat(500)
+  const session = searchSession([[1, userEvent(1, line)]])
+  const result = await findMatchesInBlock(session, { shadowedSeqs: [1] }, 'needle')
+  const match = result.matches[0]
+  assert.equal(match.textOffset, 400)
+  assert.equal(match.text.includes('needle'), true)
+  assert.equal(match.text.length, 402)
+  assert.equal(match.text.startsWith('…'), true)
+  assert.equal(match.text.endsWith('…'), true)
+})
+
+test('caps the result by character budget', async () => {
+  const line = 'needle' + 'x'.repeat(300)
+  const session = searchSession([[1, userEvent(1, Array.from({ length: 5 }, () => line).join('\n'))]])
+  const result = await findMatchesInBlock(session, { shadowedSeqs: [1] }, 'needle', 50, { maxChars: 500 })
+  assert.equal(Object.keys(result.matches).length, 1)
+  assert.equal(result.total, 5)
+  assert.equal(result.truncated, true)
+  assert.equal(result.budgetExceeded, true)
+  const text = foundMatches(result.matches, {
+    truncated: true,
+    total: result.total,
+    limit: 50,
+    maxChars: 500,
+    budgetExceeded: true,
+  })
+  assert.match(text, /Result size capped at 500 characters/)
+})
+
+test('reuses cached block lines across queries and tools', async () => {
+  const id = randomUUID()
+  const session = countingSession([[1, userEvent(1, 'needle one\nneedle two')]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const tool = tools.get('find_block_before')
+  await tool.execute({ uuid: id, query: 'needle' }, exec)
+  await tool.execute({ uuid: id, query: 'one' }, exec)
+  assert.equal(session.reads, 1)
+  await tools.get('get_block_lines').execute({ uuid: id, from: 1, to: 2 }, exec)
+  assert.equal(session.reads, 1)
+  const direct = await readBlockLines(session, { uuid: id, shadowedSeqs: [1] }, 1, 2)
+  assert.equal(direct.lines.length, 2)
+  assert.equal(session.reads, 1)
+  clearBlockCache(session)
+  await readBlockLines(session, { uuid: id, shadowedSeqs: [1] }, 1, 1)
+  assert.equal(session.reads, 2)
+})
+
+test('reports read failures as a 500 tool error', async () => {
+  const id = randomUUID()
+  const session = {
+    async readEvents() {
+      throw new Error('boom')
+    },
+    deriveEventMessage() {
+      return null
+    },
+  }
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  assert.equal(
+    await tools.get('find_block_before').execute({ uuid: id, query: 'needle' }, exec),
+    '500: failed to read folded messages (boom).',
+  )
+  assert.equal(
+    await tools.get('get_block_lines').execute({ uuid: id, from: 1, to: 2 }, exec),
+    '500: failed to read folded messages (boom).',
+  )
+})
+
+test('get_block_lines returns a line window and validates its bounds', async () => {
+  const id = randomUUID()
+  const session = countingSession([[1, userEvent(1, 'a\nb\nc\nd\ne')]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const linesTool = tools.get('get_block_lines')
+  const page = JSON.parse(await linesTool.execute({ uuid: id, from: 2, to: 4 }, exec))
+  assert.deepEqual(page, {
+    lines: [
+      { line: 2, text: 'b', role: 'user', seq: 1 },
+      { line: 3, text: 'c', role: 'user', seq: 1 },
+      { line: 4, text: 'd', role: 'user', seq: 1 },
+    ],
+    totalLines: 5,
+    from: 2,
+    to: 4,
+    truncated: true,
+  })
+  const tail = JSON.parse(await linesTool.execute({ uuid: id, from: 4, to: 10 }, exec))
+  assert.equal(tail.lines.length, 2)
+  assert.equal(tail.to, 5)
+  assert.equal(tail.truncated, false)
+  assert.equal(await linesTool.execute({ uuid: id, from: 0, to: 2 }, exec), '400: from and to must be positive integers.')
+  assert.equal(await linesTool.execute({ uuid: id, from: 5, to: 2 }, exec), '400: from must not be greater than to.')
+  assert.equal(
+    await linesTool.execute({ uuid: id, from: 1, to: BLOCK_LINES_MAX_WINDOW + 1 }, exec),
+    `400: window too large (max ${BLOCK_LINES_MAX_WINDOW} lines).`,
+  )
+  assert.equal(await linesTool.execute({ uuid: 'missing', from: 1, to: 2 }, exec), uuidNotFound('missing'))
+  const found = await tools.get('find_block_before').execute({ uuid: id, query: 'c' }, exec)
+  assert.match(found, /"line":3/)
+  assert.equal(session.reads, 1)
+})
+
+test('handles very large shadowed seq lists without spread arguments', async () => {
+  const shadowedSeqs = Array.from({ length: 150000 }, (_, index) => index)
+  const session = {
+    async readEvents() {
+      return []
+    },
+    deriveEventMessage() {
+      return null
+    },
+  }
+  const result = await findMatchesInBlock(session, { uuid: 'big', shadowedSeqs }, 'needle')
+  assert.equal(result.total, 0)
+  assert.deepEqual(result.matches, {})
+})
+
+test('records turns as compact runs and leaves state untouched per event', () => {
+  let state = applyProjection(initialProjectionState(), { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } })
+  const events = Array.from({ length: 500 }, (_, index) => assistantEvent(index + 1, 1, 'msg'))
+  for (const event of events) state = applyProjection(state, event)
+  assert.equal(state.turnRuns.length, 1)
+  assert.equal('turnsBySeq' in state, false)
+  assert.equal(applyProjection(state, events[0]), state)
+  const id = randomUUID()
+  const summary = applyProjection(state, summaryEvent(600, id, events.map(event => event.seq), 50, 3000))
+  assert.equal(summary.blocks[0].round, 1)
+})
+
+test('sends only public block metadata over the wire', async () => {
+  const id = randomUUID()
+  const state = blockState(id, [1])
+  const { ctx, box } = hostHarness(state, searchSession([[1, userEvent(1, 'needle')]]))
+  await apply(ctx)
+  const view = box.definition.wire.view(state)
+  assert.equal(view.length, 1)
+  assert.deepEqual(view[0], {
+    uuid: id,
+    compact_time: new Date(2000).toISOString(),
+    round: 1,
+    used_token: 50,
+  })
+  assert.equal('shadowedSeqs' in view[0], false)
 })

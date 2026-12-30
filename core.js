@@ -5,18 +5,25 @@ export const BLOCK_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-
 /** Default and hard upper bound for the number of lines find_block_before returns. */
 export const FIND_MATCH_DEFAULT_LIMIT = 50
 export const FIND_MATCH_MAX_LIMIT = 200
-
-const EMPTY_STATE = Object.freeze({
-  blocks: [],
-  turnsBySeq: {},
-  currentTurn: null,
-})
+/** Longest accepted query string. */
+export const FIND_QUERY_MAX_LENGTH = 200
+/** Character budget for one find_block_before result. */
+export const FIND_RESULT_DEFAULT_CHARS = 4000
+export const FIND_RESULT_MIN_CHARS = 500
+export const FIND_RESULT_MAX_CHARS = 20000
+/** Longest single line text returned per match, plus how much context precedes the match. */
+export const FIND_LINE_TEXT_MAX = 400
+export const FIND_LINE_TEXT_LEAD = 100
+/** Memory budget for cached block lines, per session. */
+export const BLOCK_LINES_MAX_BYTES = 16 * 1024 * 1024
+/** Largest line window get_block_lines returns. */
+export const BLOCK_LINES_MAX_WINDOW = 200
 
 /** Fresh plain-JSON projection state. */
 export function initialProjectionState() {
   return {
     blocks: [],
-    turnsBySeq: {},
+    turnRuns: [],
     currentTurn: null,
   }
 }
@@ -39,15 +46,47 @@ export function blockMap(blocks) {
   return map
 }
 
+/** The public metadata of one block, as sent to the Client and to the model. */
+export function blockMetadata(block) {
+  return {
+    uuid: block.uuid,
+    compact_time: block.compact_time,
+    round: block.round,
+    used_token: block.used_token,
+  }
+}
+
+/**
+ * Turn number covering `seq`: the latest turn/start at or before it. `runs` is
+ * the compact list of `{ start, turn }` entries, so a session with many events
+ * and few turns stays small.
+ */
+export function turnAt(runs, seq) {
+  if (!Array.isArray(runs) || runs.length === 0) return undefined
+  let lo = 0
+  let hi = runs.length - 1
+  let found = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (runs[mid].start <= seq) {
+      found = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return found === -1 ? undefined : runs[found].turn
+}
+
 /** Build a stable block from one committed compaction/summary event. */
-export function makeBlockFromSummary(event, turnsBySeq) {
+export function makeBlockFromSummary(event, turnRuns) {
   const data = event.data
   const shadowedSeqs = Array.isArray(data.shadowedSeqs)
     ? data.shadowedSeqs.filter(seq => Number.isSafeInteger(seq) && seq >= 0)
     : []
   const turns = new Set()
   for (const seq of shadowedSeqs) {
-    const turn = turnsBySeq[String(seq)]
+    const turn = turnAt(turnRuns, seq)
     if (Number.isSafeInteger(turn)) turns.add(turn)
   }
   return {
@@ -63,12 +102,19 @@ export function makeBlockFromSummary(event, turnsBySeq) {
 
 /**
  * Pure projection transition. Unrelated events return the same state reference.
- * `turnsBySeq` is an internal fold index; `blocks` is the wire-visible value.
+ * Turn membership is recorded as a compact run list instead of one entry per
+ * event, so state does not grow (or get copied) with every message.
  */
 export function applyProjection(state, event) {
+  const runs = Array.isArray(state.turnRuns) ? state.turnRuns : []
   switch (event.type) {
-    case 'turn/start':
-      return { ...state, currentTurn: event.data.turn }
+    case 'turn/start': {
+      const turn = event.data?.turn
+      if (!Number.isSafeInteger(turn)) return state
+      const last = runs[runs.length - 1]
+      if (last !== undefined && last.start === event.seq && last.turn === turn) return state
+      return { ...state, currentTurn: turn, turnRuns: [...runs, { start: event.seq, turn }] }
+    }
     case 'user/message': {
       const source = event.data?.source
       if (source?.kind === 'compact-checkpoint' && typeof source.compactionId === 'string') {
@@ -80,25 +126,10 @@ export function applyProjection(state, event) {
         })
         return changed ? { ...state, blocks } : state
       }
-      if (source?.kind === 'user' && Number.isSafeInteger(state.currentTurn)) {
-        return {
-          ...state,
-          turnsBySeq: { ...state.turnsBySeq, [String(event.seq)]: state.currentTurn },
-        }
-      }
       return state
     }
-    case 'assistant/message':
-    case 'tool/result': {
-      const turn = event.data?.turn
-      if (!Number.isSafeInteger(turn)) return state
-      return {
-        ...state,
-        turnsBySeq: { ...state.turnsBySeq, [String(event.seq)]: turn },
-      }
-    }
     case 'compaction/summary': {
-      const block = makeBlockFromSummary(event, state.turnsBySeq)
+      const block = makeBlockFromSummary(event, runs)
       const existing = state.blocks.findIndex(item => item.uuid === block.uuid)
       const blocks = existing === -1
         ? [...state.blocks, block]
@@ -138,43 +169,146 @@ export function normalizeMatchLimit(value) {
   return Math.min(FIND_MATCH_MAX_LIMIT, Math.max(1, Math.trunc(number)))
 }
 
-/**
- * Search the original events represented by one block. Line numbers are
- * 1-based across the block; results are keyed by dense numeric strings and
- * capped at `limit` entries. `total` still counts every matching line.
- */
-export async function findMatchesInBlock(session, block, query, limit = FIND_MATCH_DEFAULT_LIMIT) {
-  const cap = normalizeMatchLimit(limit)
-  const seqs = Array.isArray(block?.shadowedSeqs) ? block.shadowedSeqs : []
-  if (seqs.length === 0) return { matches: {}, total: 0, truncated: false }
-  const min = Math.min(...seqs)
-  const max = Math.max(...seqs)
+/** Clamp a requested result character budget into the supported range. */
+export function normalizeResultChars(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return FIND_RESULT_DEFAULT_CHARS
+  return Math.min(FIND_RESULT_MAX_CHARS, Math.max(FIND_RESULT_MIN_CHARS, Math.trunc(number)))
+}
+
+// Per-session cache of derived block lines. Folded ranges are sealed once a
+// compaction commits, so the same block's lines never change afterwards.
+const blockLineCache = new WeakMap()
+
+async function buildLines(session, block, seqs) {
+  let min = Number.POSITIVE_INFINITY
+  let max = Number.NEGATIVE_INFINITY
+  for (const seq of seqs) {
+    if (seq < min) min = seq
+    if (seq > max) max = seq
+  }
   const events = await session.readEvents(min, max + 1)
   const bySeq = new Map(events.map(event => [event.seq, event]))
-  const matches = {}
+  const lines = []
+  let bytes = 0
   let line = 0
-  let index = 0
-  let total = 0
   for (const seq of seqs) {
     const event = bySeq.get(seq)
     if (event === undefined) continue
     const message = session.deriveEventMessage(event)
     if (message === null || message === undefined) continue
-    const lines = messageText(message).split(/\r?\n/)
-    for (const text of lines) {
+    for (const text of messageText(message).split(/\r?\n/)) {
       line += 1
-      if (!text.includes(query)) continue
-      total += 1
-      if (index >= cap) continue
-      matches[String(index++)] = {
-        line,
-        text,
-        role: message.role,
-        seq,
-      }
+      const lower = text.toLowerCase()
+      lines.push({ line, text, lower, role: message.role, seq })
+      bytes += text.length * 2 + lower.length * 2 + 48
     }
   }
-  return { matches, total, truncated: total > index }
+  return { lines, bytes }
+}
+
+async function linesOfBlock(session, block) {
+  const seqs = Array.isArray(block?.shadowedSeqs) ? block.shadowedSeqs : []
+  if (seqs.length === 0) return []
+  const key = `${block?.uuid ?? ''}|${seqs.length}|${seqs[0]}|${seqs[seqs.length - 1]}`
+  let table = blockLineCache.get(session)
+  if (table !== undefined) {
+    const hit = table.entries.get(key)
+    if (hit !== undefined) {
+      table.entries.delete(key)
+      table.entries.set(key, hit)
+      return hit.lines
+    }
+  }
+  const { lines, bytes } = await buildLines(session, block, seqs)
+  if (table === undefined) {
+    table = { entries: new Map(), bytes: 0 }
+    blockLineCache.set(session, table)
+  }
+  table.entries.set(key, { lines, bytes })
+  table.bytes += bytes
+  for (const [cachedKey, value] of table.entries) {
+    if (table.bytes <= BLOCK_LINES_MAX_BYTES) break
+    if (cachedKey === key) continue
+    table.entries.delete(cachedKey)
+    table.bytes -= value.bytes
+  }
+  return lines
+}
+
+/** Drop cached block lines for a session (used by tests and after teardown). */
+export function clearBlockCache(session) {
+  if (session === undefined || session === null) return
+  blockLineCache.delete(session)
+}
+
+/** Keep the match visible and the returned text short. */
+function matchItem(entry, at) {
+  const base = { line: entry.line, text: entry.text, role: entry.role, seq: entry.seq }
+  if (entry.text.length <= FIND_LINE_TEXT_MAX) return base
+  let start = Math.max(0, at - FIND_LINE_TEXT_LEAD)
+  let end = Math.min(entry.text.length, start + FIND_LINE_TEXT_MAX)
+  start = Math.max(0, end - FIND_LINE_TEXT_MAX)
+  const prefix = start > 0 ? '…' : ''
+  const suffix = end < entry.text.length ? '…' : ''
+  return {
+    line: entry.line,
+    text: prefix + entry.text.slice(start, end) + suffix,
+    textOffset: start,
+    role: entry.role,
+    seq: entry.seq,
+  }
+}
+
+/**
+ * Search the original events represented by one block. Line numbers are
+ * 1-based across the block; results are keyed by dense numeric strings and
+ * capped at `limit` entries and `maxChars` characters. `total` still counts
+ * every matching line. Matching is case-insensitive unless `caseSensitive`.
+ */
+export async function findMatchesInBlock(session, block, query, limit = FIND_MATCH_DEFAULT_LIMIT, options = {}) {
+  const cap = normalizeMatchLimit(limit)
+  const caseSensitive = options.caseSensitive === true
+  const maxChars = normalizeResultChars(options.maxChars)
+  const needle = caseSensitive ? query : query.toLowerCase()
+  const lines = await linesOfBlock(session, block)
+  const matches = {}
+  let index = 0
+  let total = 0
+  let used = 0
+  let budgetExceeded = false
+  for (const entry of lines) {
+    const haystack = caseSensitive ? entry.text : entry.lower
+    const at = haystack.indexOf(needle)
+    if (at === -1) continue
+    total += 1
+    if (index >= cap) continue
+    const item = matchItem(entry, at)
+    const size = JSON.stringify(item).length + 2
+    if (budgetExceeded || (index > 0 && used + size > maxChars)) {
+      budgetExceeded = true
+      continue
+    }
+    matches[String(index++)] = item
+    used += size
+  }
+  const result = { matches, total, truncated: total > index }
+  if (budgetExceeded) result.budgetExceeded = true
+  return result
+}
+
+/** Read a 1-based line window of one block, reusing the block line cache. */
+export async function readBlockLines(session, block, from, to) {
+  const lines = await linesOfBlock(session, block)
+  const totalLines = lines.length
+  const actualTo = Math.min(to, totalLines)
+  const slice = lines.slice(from - 1, actualTo).map(entry => ({
+    line: entry.line,
+    text: entry.text,
+    role: entry.role,
+    seq: entry.seq,
+  }))
+  return { lines: slice, totalLines, from, to: actualTo, truncated: totalLines > actualTo }
 }
 
 /** Format the exact uuid-not-found diagnostic. */
@@ -182,17 +316,24 @@ export function uuidNotFound(uuid) {
   return `404: uuid${uuid} not found.`
 }
 
-/** Format the exact query-not-found diagnostic. */
+/** Format the query-not-found diagnostic with a hint for a better retry. */
 export function queryNotFound(uuid, query) {
-  return `0: query${query} not found in uuid${uuid}`
+  return `0: query${query} not found in uuid${uuid} (matching is case-insensitive by default; try a shorter keyword).`
 }
 
 /** Format a find_block_before result, appending a truncation notice when capped. */
-export function foundMatches(matches, { truncated = false, total = 0, limit = FIND_MATCH_DEFAULT_LIMIT } = {}) {
+export function foundMatches(matches, {
+  truncated = false,
+  total = 0,
+  limit = FIND_MATCH_DEFAULT_LIMIT,
+  maxChars = FIND_RESULT_DEFAULT_CHARS,
+  budgetExceeded = false,
+} = {}) {
   const json = JSON.stringify(matches)
   if (!truncated) return `0: ${json}`
   const shown = Object.keys(matches).length
-  return `0: ${json}\nTruncated: showing ${shown} of ${total} matching lines (limit ${limit}, max ${FIND_MATCH_MAX_LIMIT}). Narrow the query or raise limit.`
+  const base = `0: ${json}\nTruncated: showing ${shown} of ${total} matching lines (limit ${limit}, max ${FIND_MATCH_MAX_LIMIT}).`
+  return budgetExceeded
+    ? `${base} Result size capped at ${maxChars} characters; narrow the query.`
+    : base
 }
-
-export { EMPTY_STATE }
