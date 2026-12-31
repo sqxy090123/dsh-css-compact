@@ -35,7 +35,9 @@ export function isUuidV4(value) {
 
 /** Return the public, compact block metadata map keyed by UUID. */
 export function blockMap(blocks) {
-  const map = {}
+  // A null-prototype object keeps a compaction id such as "__proto__" as an
+  // ordinary key instead of silently changing the map's prototype.
+  const map = Object.create(null)
   for (const block of blocks) {
     map[block.uuid] = {
       compact_time: block.compact_time,
@@ -81,6 +83,7 @@ export function turnAt(runs, seq) {
 /** Build a stable block from one committed compaction/summary event. */
 export function makeBlockFromSummary(event, turnRuns) {
   const data = event.data
+  const time = new Date(event.time)
   const shadowedSeqs = Array.isArray(data.shadowedSeqs)
     ? data.shadowedSeqs.filter(seq => Number.isSafeInteger(seq) && seq >= 0)
     : []
@@ -91,7 +94,7 @@ export function makeBlockFromSummary(event, turnRuns) {
   }
   return {
     uuid: String(data.compactionId),
-    compact_time: new Date(event.time).toISOString(),
+    compact_time: Number.isNaN(time.getTime()) ? '' : time.toISOString(),
     round: turns.size > 0 ? turns.size : (shadowedSeqs.length > 0 ? 1 : 0),
     used_token: Number.isFinite(data.shadowedTokenCount) ? data.shadowedTokenCount : 0,
     shadowedSeqs: [...shadowedSeqs],
@@ -212,28 +215,44 @@ async function linesOfBlock(session, block) {
   if (seqs.length === 0) return []
   const key = `${block?.uuid ?? ''}|${seqs.length}|${seqs[0]}|${seqs[seqs.length - 1]}`
   let table = blockLineCache.get(session)
-  if (table !== undefined) {
-    const hit = table.entries.get(key)
-    if (hit !== undefined) {
-      table.entries.delete(key)
-      table.entries.set(key, hit)
-      return hit.lines
-    }
-  }
-  const { lines, bytes } = await buildLines(session, block, seqs)
   if (table === undefined) {
     table = { entries: new Map(), bytes: 0 }
     blockLineCache.set(session, table)
   }
-  table.entries.set(key, { lines, bytes })
-  table.bytes += bytes
-  for (const [cachedKey, value] of table.entries) {
-    if (table.bytes <= BLOCK_LINES_MAX_BYTES) break
-    if (cachedKey === key) continue
-    table.entries.delete(cachedKey)
-    table.bytes -= value.bytes
+  const hit = table.entries.get(key)
+  if (hit !== undefined) {
+    // A concurrent call for the same block awaits the same in-flight build
+    // instead of reading and deriving the events a second time.
+    if (hit.pending !== undefined) return hit.pending
+    table.entries.delete(key)
+    table.entries.set(key, hit)
+    return hit.lines
   }
-  return lines
+  const entry = { pending: undefined, lines: undefined, bytes: 0 }
+  const promise = buildLines(session, block, seqs).then(({ lines, bytes }) => {
+    if (table.entries.get(key) !== entry) return lines
+    // A single block larger than the whole budget would evict every other
+    // cached block and then itself on the next insert, so leave it uncached.
+    if (bytes > BLOCK_LINES_MAX_BYTES) {
+      table.entries.delete(key)
+      return lines
+    }
+    table.entries.set(key, { pending: undefined, lines, bytes })
+    table.bytes += bytes
+    for (const [cachedKey, value] of table.entries) {
+      if (table.bytes <= BLOCK_LINES_MAX_BYTES) break
+      if (cachedKey === key || value.pending !== undefined) continue
+      table.entries.delete(cachedKey)
+      table.bytes -= value.bytes
+    }
+    return lines
+  }, (error) => {
+    if (table.entries.get(key) === entry) table.entries.delete(key)
+    throw error
+  })
+  entry.pending = promise
+  table.entries.set(key, entry)
+  return promise
 }
 
 /** Drop cached block lines for a session (used by tests and after teardown). */
@@ -314,31 +333,40 @@ export async function findMatchesInBlock(session, block, query, limit = FIND_MAT
 
 /**
  * Read a 1-based line window of one block, reusing the block line cache.
- * Long lines are clipped to FIND_LINE_TEXT_MAX characters (textOffset 0) and
- * the result is capped at maxChars characters. Lines the budget leaves out are
- * reported with budgetExceeded/skipped so a caller never mistakes a partial
- * window for the whole window.
+ * Long lines are clipped to FIND_LINE_TEXT_MAX characters starting at
+ * lineOffset (default 0), and the result is capped at maxChars characters.
+ * `to` is the last line actually returned and `nextFrom` (when `truncated`) is
+ * where to continue; budgetExceeded/skipped report lines the budget left out,
+ * so a caller never mistakes a partial window for the whole window.
  */
-export async function readBlockLines(session, block, from, to, maxChars = FIND_RESULT_DEFAULT_CHARS) {
+export async function readBlockLines(session, block, from, to, maxChars = FIND_RESULT_DEFAULT_CHARS, lineOffset = 0) {
   const budget = normalizeResultChars(maxChars)
+  const offset = Number.isSafeInteger(lineOffset) && lineOffset > 0 ? lineOffset : 0
   const lines = await linesOfBlock(session, block)
   const totalLines = lines.length
-  const actualTo = Math.min(to, totalLines)
+  const requestedTo = Math.min(to, totalLines)
   const slice = []
   let used = 0
   let budgetExceeded = false
   let skipped = 0
-  for (const entry of lines.slice(from - 1, Math.max(from - 1, actualTo))) {
-    const clipped = entry.text.length > FIND_LINE_TEXT_MAX
-    const item = clipped
-      ? {
-          line: entry.line,
-          text: entry.text.slice(0, FIND_LINE_TEXT_MAX) + '…',
-          textOffset: 0,
-          role: entry.role,
-          seq: entry.seq,
-        }
-      : { line: entry.line, text: entry.text, role: entry.role, seq: entry.seq }
+  for (const entry of lines.slice(from - 1, Math.max(from - 1, requestedTo))) {
+    let item
+    if (offset > 0 && offset >= entry.text.length) {
+      item = { line: entry.line, text: '', textOffset: offset, role: entry.role, seq: entry.seq }
+    } else if (offset > 0 || entry.text.length > FIND_LINE_TEXT_MAX) {
+      const end = Math.min(entry.text.length, offset + FIND_LINE_TEXT_MAX)
+      const prefix = offset > 0 ? '…' : ''
+      const suffix = end < entry.text.length ? '…' : ''
+      item = {
+        line: entry.line,
+        text: prefix + entry.text.slice(offset, end) + suffix,
+        textOffset: offset,
+        role: entry.role,
+        seq: entry.seq,
+      }
+    } else {
+      item = { line: entry.line, text: entry.text, role: entry.role, seq: entry.seq }
+    }
     const size = JSON.stringify(item).length + 2
     if (!budgetExceeded && slice.length > 0 && used + size > budget) budgetExceeded = true
     if (budgetExceeded) {
@@ -348,11 +376,13 @@ export async function readBlockLines(session, block, from, to, maxChars = FIND_R
     slice.push(item)
     used += size
   }
-  const result = { lines: slice, totalLines, from, to: actualTo, truncated: totalLines > actualTo }
+  const lastLine = slice.length > 0 ? slice[slice.length - 1].line : from - 1
+  const result = { lines: slice, totalLines, from, to: lastLine, truncated: totalLines > lastLine }
   if (budgetExceeded) {
     result.budgetExceeded = true
     result.skipped = skipped
   }
+  if (totalLines > lastLine) result.nextFrom = lastLine + 1
   return result
 }
 

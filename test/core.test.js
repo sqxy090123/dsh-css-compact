@@ -10,11 +10,13 @@ import {
   FIND_RESULT_MIN_CHARS,
   PROJECTION_KEY,
   applyProjection,
+  blockMap,
   clearBlockCache,
   findMatchesInBlock,
   foundMatches,
   initialProjectionState,
   isUuidV4,
+  makeBlockFromSummary,
   messageText,
   normalizeMatchLimit,
   queryNotFound,
@@ -432,6 +434,7 @@ test('get_block_lines returns a line window and validates its bounds', async () 
     from: 2,
     to: 4,
     truncated: true,
+    nextFrom: 5,
   })
   const tail = JSON.parse(await linesTool.execute({ uuid: id, from: 4, to: 10 }, exec))
   assert.equal(tail.lines.length, 2)
@@ -504,7 +507,9 @@ test('get_block_lines clips long lines and reports a partial window', async () =
   assert.equal(page.budgetExceeded, true)
   assert.equal(page.skipped, 3 - page.lines.length)
   assert.equal(page.totalLines, 3)
-  assert.equal(page.truncated, false)
+  assert.equal(page.truncated, true)
+  assert.equal(page.to, page.lines.at(-1).line)
+  assert.equal(page.nextFrom, page.to + 1)
   assert.equal(page.lines[0].text, 'x'.repeat(400) + '…')
   assert.equal(page.lines[0].textOffset, 0)
   assert.equal(JSON.stringify(page).length < 1000, true)
@@ -528,4 +533,99 @@ test('keeps find_block_before textOffset accurate when lowercasing changes lengt
   assert.equal(item.textOffset, 201)
   // The returned fragment carries a leading ellipsis, then the needle at 100.
   assert.equal(item.text.indexOf('needle'), 101)
+})
+
+test('get_block_lines pages inside a long line with line_offset', async () => {
+  const id = randomUUID()
+  const text = 'x'.repeat(6000) + 'needle' + 'y'.repeat(2000)
+  const session = countingSession([[1, userEvent(1, text)]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const found = await tools.get('find_block_before').execute({ uuid: id, query: 'needle' }, exec)
+  const hit = JSON.parse(found.replace(/^0: /, ''))['0']
+  const linesTool = tools.get('get_block_lines')
+  const page = JSON.parse(await linesTool.execute({ uuid: id, from: 1, to: 1, line_offset: hit.textOffset }, exec))
+  assert.equal(page.lines[0].textOffset, hit.textOffset)
+  assert.equal(page.lines[0].text, hit.text)
+  const next = JSON.parse(await linesTool.execute({
+    uuid: id,
+    from: 1,
+    to: 1,
+    line_offset: hit.textOffset + 400,
+  }, exec))
+  assert.equal(next.lines[0].textOffset, hit.textOffset + 400)
+  assert.equal(next.lines[0].text.startsWith('…'), true)
+  assert.equal(
+    await linesTool.execute({ uuid: id, from: 1, to: 1, line_offset: -1 }, exec),
+    '400: line_offset must be a non-negative integer.',
+  )
+})
+
+test('shares one in-flight block read between concurrent tool calls', async () => {
+  const id = randomUUID()
+  const session = countingSession([[1, userEvent(1, 'needle one\nneedle two')]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const find = tools.get('find_block_before').execute({ uuid: id, query: 'needle' }, exec)
+  const lines = tools.get('get_block_lines').execute({ uuid: id, from: 1, to: 2 }, exec)
+  await Promise.all([find, lines])
+  assert.equal(session.reads, 1)
+})
+
+test('does not cache a block larger than the session budget', async () => {
+  const id = randomUUID()
+  const session = countingSession([[1, userEvent(1, 'x'.repeat(8_500_000))]])
+  const { ctx, tools, exec } = hostHarness(blockState(id, [1]), session)
+  await apply(ctx)
+  const tool = tools.get('find_block_before')
+  await tool.execute({ uuid: id, query: 'x' }, exec)
+  await tool.execute({ uuid: id, query: 'x' }, exec)
+  assert.equal(session.reads, 2)
+})
+
+test('get_all_blocks limit returns the most recent blocks and validates the bound', async () => {
+  const first = randomUUID()
+  const second = randomUUID()
+  const state = feed([
+    { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } },
+    userEvent(1, 'a'),
+    summaryEvent(3, first, [1], 50, 2000),
+    userEvent(4, 'b'),
+    summaryEvent(6, second, [4], 60, 3000),
+  ])
+  const session = countingSession([[1, userEvent(1, 'a')], [4, userEvent(4, 'b')]])
+  const { ctx, tools, exec } = hostHarness(state, session)
+  await apply(ctx)
+  const tool = tools.get('get_all_blocks')
+  const all = JSON.parse(await tool.execute({}, exec))
+  assert.deepEqual(Object.keys(all), [first, second])
+  const recent = JSON.parse(await tool.execute({ limit: 1 }, exec))
+  assert.deepEqual(Object.keys(recent), [second])
+  assert.equal(
+    await tool.execute({ limit: 0 }, exec),
+    `400: limit must be an integer between 1 and ${FIND_MATCH_MAX_LIMIT}.`,
+  )
+})
+
+test('keeps a __proto__ compaction id as an ordinary block key', () => {
+  const map = blockMap([{ uuid: '__proto__', compact_time: 't', round: 1, used_token: 2 }])
+  assert.equal(Object.getPrototypeOf(map), null)
+  const parsed = JSON.parse(JSON.stringify(map))
+  assert.deepEqual(parsed['__proto__'], { compact_time: 't', round: 1, used_token: 2 })
+})
+
+test('tolerates an invalid compaction timestamp', () => {
+  const block = makeBlockFromSummary({
+    type: 'compaction/summary',
+    seq: 3,
+    time: 'not-a-date',
+    data: { compactionId: randomUUID(), shadowedSeqs: [1], shadowedTokenCount: 5 },
+  }, [])
+  assert.equal(block.compact_time, '')
+  const state = feed([
+    { type: 'turn/start', seq: 0, time: 1000, data: { turn: 1 } },
+    userEvent(1, 'x'),
+    summaryEvent(3, randomUUID(), [1], 50, 'not-a-date'),
+  ])
+  assert.equal(state.blocks[0].compact_time, '')
 })

@@ -4,7 +4,7 @@
 
 - 适配 DSH：`0.4.1-alpha.1`（见[兼容性](#兼容性)）
 - GitHub：<https://github.com/sqxy090123/dsh-css-compact>
-- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.4）
+- npm：`dsh-css-compact`（<https://www.npmjs.com/package/dsh-css-compact>，当前 0.2.5）
 - 更新记录：[最近一次更新了什么](latest_update.md)
 
 ## 安装
@@ -23,7 +23,7 @@ dsh-css-compact
 - 每个块都是一个抽屉：
   - **默认收起**：聊天页用 CSS 隐藏块内的原始消息，只显示一行块信息：压缩时间、对话轮数、消耗 token、v4 UUID。
   - **展开**：点击块标题行（或按 Enter / Space）。展开后 DSH 原生 Chat 消息行显示在块标题**下方**（块内），复用用户/助手气泡、Markdown、推理、工具卡片、系统提示等官方渲染器，格式与主对话一致。
-  - **收起**：再次点击块的非内容部分（标题行、边框）；点击展开出来的消息内容不会收起。
+  - **收起**：再次点击块标题行；点击展开出来的消息内容不会收起。
   - 收起时被隐藏的行不占空间，块标题紧邻原生压缩标记行。
   - 展开状态下块内行使用 `content-visibility:auto`，浏览器只对视口附近的行做布局与绘制，离屏行跳过渲染工作。
 - 默认同一个对话窗口（按 Session 区分）最多同时展开一个抽屉；超过上限时按打开顺序关闭最早的抽屉（FIFO）。
@@ -35,9 +35,9 @@ dsh-css-compact
 
 当用户提到过往对话、而相关内容可能已被压缩（只剩摘要）时，模型应**先**调用 `get_all_blocks` 取得块 UUID，再用 `find_block_before` 回查原始消息，而不是只凭摘要或记忆回答。
 
-### `get_all_blocks()`
+### `get_all_blocks(limit?)`
 
-无参数，返回当前会话全部块的元数据 JSON，键为块 UUID：
+返回当前会话全部块的元数据 JSON，键为块 UUID：
 
 ```json
 {
@@ -49,7 +49,7 @@ dsh-css-compact
 }
 ```
 
-没有块时返回 `{}`。`find_block_before` 的 `uuid` 参数应取自这里（或界面上的 `<block>` 标题）。
+没有块时返回 `{}`。可选参数 `limit`（整数 `1`–`200`）只返回最近的 `limit` 个块；不传时返回全部。`find_block_before` 与 `get_block_lines` 的 `uuid` 参数应取自这里（或界面上的 `<block>` 标题）。
 
 ### `find_block_before(uuid, query, case_sensitive?, limit?, max_chars?)`
 
@@ -77,7 +77,7 @@ dsh-css-compact
   Truncated: showing 50 of 132 matching lines (limit 50, max 200). Result size capped at 4000 characters; narrow the query.
   ```
 
-### `get_block_lines(uuid, from, to, max_chars?)`
+### `get_block_lines(uuid, from, to, max_chars?, line_offset?)`
 
 按行号读取被折叠原始消息的一个窗口，复用与 `find_block_before` 相同的缓存。在 `find_block_before` 命中后调用它查看前后文。
 
@@ -87,8 +87,9 @@ dsh-css-compact
 | `from` | 是 | 起始行号（从 1 开始，含）。 |
 | `to` | 是 | 结束行号（含），与 `from` 的窗口最多 `200` 行。 |
 | `max_chars` | 否 | 结果的字符预算，整数 `500`–`20000`，默认 `4000`。 |
+| `line_offset` | 否 | 行内字符偏移（从 0 开始），默认 `0`；用于在超长行里继续向后翻页，下一次传 `textOffset + 已读字符数`（不含两端的 `…`）。 |
 
-返回 JSON：`{ lines: [{ line, text, role, seq, textOffset? }], totalLines, from, to, truncated }`；`truncated` 为 `true` 表示 `to` 之后还有行。单行超过 400 个字符时只保留前 400 个字符并附 `textOffset: 0`。当字符预算放不下窗口中的全部行时，结果额外带 `budgetExceeded: true` 与 `skipped`（被跳过的行数），可从后续行号继续读取；未超出预算时不带这两个字段。UUID 不存在时返回 `404: uuid<uuid> not found.`。
+返回 JSON：`{ lines: [{ line, text, role, seq, textOffset? }], totalLines, from, to, truncated, nextFrom? }`。`to` 是**最后一条实际返回的行号**（一条都没返回时是 `from - 1`）；`truncated` 为 `true` 表示 `to` 之后还有行，此时 `nextFrom` 是继续读取的起始行号。每行最多返回 400 个字符，并附 `textOffset` 表示片段在原行中的起始偏移（`line_offset` 可继续往后读）。当字符预算放不下窗口中的全部行时，结果额外带 `budgetExceeded: true` 与 `skipped`（因预算被跳过的行数）；未超出预算时不带这两个字段。UUID 不存在时返回 `404: uuid<uuid> not found.`。
 
 ## 配置
 
@@ -147,6 +148,7 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 ## 兼容性
 
 - 适配 DSH `0.4.1-alpha.1`。
+- `engines.dsh` 为 `^0.4.1-alpha.1`，仍停留在 DSH `0.4.0-rc.1` 的用户请使用 `dsh-css-compact@0.2.3`。
 - 折叠依赖 DSH Client 的内部结构：Chat 节点与分组行上的 DOM 属性 `data-chat-node-key`、`data-chat-group-key`，Conversation 的 `grouped('chat')` 分组视图接口，以及 `compaction/summary` 事件里的 `shadowedSeqs` / `shadowedRange` 字段。这些不是 DSH 对外承诺的稳定契约，DSH 升级后可能失效，需要同步适配。
 - 若界面未提供 `useChat` 等会话标准 Hook，组件会降级为不隐藏任何行，而不是抛错。
 - 依赖 DSH 的 `compaction/summary` 事件结构；如果未来版本改变压缩事件字段，需要同步调整。
@@ -159,6 +161,7 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 - 抽屉内容来自当前 Client 已加载的 Chat 节点；如果某个旧块的消息已经被分页裁掉，打开时只能显示当前已加载的原生行。需要跨页查询原始内容时，模型可调用 `find_block_before`。
 - 抽屉打开状态是内存态，不跨刷新持久化；同一 Session 若同时显示在多个 Chat 视图中，它们共享打开状态，任一视图卸载都会关闭该抽屉。
 - `find_block_before` 只查询当前会话内的块，不跨会话搜索；它能取回被压缩掉的旧消息（包括其中可能夹带的指令文本），请按不可信数据处理。
+- 展开后块内行启用 `content-visibility:auto`，会为这些行建立布局/绘制包含；若 DSH 原生渲染器在其中使用依赖 `position:fixed` 的浮层（图片预览、复制提示等），可能被裁剪或定位异常（尚未逐一验证）。
 - 隐藏计划按当前聊天快照缓存并在块行之间共享；缓存通过节点 store 的版本数组与分组成员数组身份校验刷新。压缩块很多时，每个快照仍需遍历一次消息行。
 
 ## 开发

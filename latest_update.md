@@ -1,16 +1,24 @@
-# 最新的版本：0.2.4
+# 最新的版本：0.2.5
 
 ## fix:
- - `get_block_lines` 只限制了返回行数（最多 200 行）却没有字符预算和单行裁剪，被折叠内容里很长的行（如压缩后的 JSON 工具返回）可能让工具结果膨胀到数 MB；现在默认最多 4000 字符（`max_chars` 可调 500–20000），单行超过 400 个字符时只保留前 400 个字符并附 `textOffset: 0`，被预算跳过的行会在结果中带 `budgetExceeded: true` 与 `skipped`。
- - 隐藏计划缓存只比较 `order`、`nodes` 等对象身份，而 DSH 的 ChatNodeStore 会原地更新节点且 `order` 身份不变，可能命中陈旧计划；现在通过节点 store 的版本数组与分组件的成员数组身份校验并在变化时重建。
- - 步骤过程分组头只在单个块隐藏其全部成员时才会隐藏，两个块各隐藏一半成员时分组头会残留；现在按所有块隐藏行的并集统一判断，并且每个分组只判断一次。
- - 匹配行裁剪的 `textOffset` 在大小写转换改变字符串长度时（例如 `İ`）会偏移；现在按原始文本索引重新定位。
- - `escapeAttribute` 补充换页符转义。
- - 将 `engines.dsh` 与 README 中的适配版本从 `0.4.0-rc.1` 更新为 `0.4.1-alpha.1`。
- - `package.json` 的描述中工具列表补全为 `get_all_blocks`、`find_block_before` 与 `get_block_lines`。
+ - `get_block_lines` 的 `to` 原先恒为请求的结束行，字符预算截断时仍返回请求的 `to` 且 `truncated` 只看块尾，模型可能误以为整个窗口都已读完；现在 `to` 是最后一条实际返回的行号，还有后续行时附带 `nextFrom`，`truncated` 与 `budgetExceeded`/`skipped` 语义分开。
+ - `get_block_lines` 的超长行原先只能读前 400 个字符，命中在行中后段时无法继续读；新增 `line_offset` 参数，可从指定字符偏移继续读取。
+ - 当 ChatNodeStore 不提供 `values()` 时，隐藏计划缓存把 `undefined === undefined` 当成新鲜，可能复用陈旧计划；现在缺少该信号时跳过缓存。
+ - 块标题的内联 `outline:none` 压掉了样式表里的 `:focus-visible` 规则，键盘焦点环不可见；已移除该内联样式。
+ - 无效的压缩时间戳会让 `new Date(...).toISOString()` 抛错（Host 投影与 Client 块节点各一处）；现在回退为空字符串。
+ - `get_all_blocks` 用普通对象作 UUID 映射，`compactionId` 为 `__proto__` 时会静默丢失该块；改用无原型对象。
+ - `Intl.DateTimeFormat` 的 `hour12:false` 在部分 locale 下可能显示 24:00；改用 `hourCycle: 'h23'`。
+ - 块标题的 `aria-label` 重复播报“已压缩对话”；已去重。
+ - 打开抽屉时会不必要地重建默认快照，导致其它会话的行重渲染；现在仅在设置变化时重建。
+ - 三个模型工具的描述过长，且 `find_block_before` 的描述自相矛盾（“Call this first” 与 “Call get_all_blocks first” 同时出现）；已精简并统一为“先 get_all_blocks”。
+ - 超过 16 MB 的单个块会被缓存、挤掉其它缓存后又把自己挤掉（缓存抖动）；现在超过预算的块不入缓存。
+ - 同一块的并发查询会重复读取与派生事件；现在共享同一个进行中的 Promise。
+ - `build.yml` 把 `id-token: write` 授予了跑测试的同一个 job；已拆分为 `test` 与 `publish` 两个 job，只有 `publish` 拥有 OIDC 权限。
+ - 文档漂移：locale 描述仍写“两个模型工具”、README 写“点击边框收起”（实现只有标题可点）；已更新。
 
 ## new:
- - `get_block_lines` 新增 `max_chars` 参数（整数 `500`–`20000`，默认 `4000`），并在结果被预算截断时返回 `budgetExceeded` 与 `skipped`。
+ - `get_block_lines` 新增 `line_offset` 参数，可在超长行内继续向后读取；返回值新增 `nextFrom`。
+ - `get_all_blocks` 新增可选 `limit` 参数（1–200），只返回最近的若干个块。
 
 ## os:
- - 修复了一些已知问题，优化了agent对于工具的调用，看了一些小说（）
+ - 新年快乐！

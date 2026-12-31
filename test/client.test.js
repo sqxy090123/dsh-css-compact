@@ -5,29 +5,6 @@ import { randomUUID } from 'node:crypto'
 let hookState = []
 let pendingEffects = []
 let lastCleanups = []
-const observers = []
-
-class FakeIntersectionObserver {
-  constructor(callback, options) {
-    this.callback = callback
-    this.options = options
-    this.elements = []
-    this.disconnected = false
-    observers.push(this)
-  }
-
-  observe(element) {
-    this.elements.push(element)
-  }
-
-  disconnect() {
-    this.disconnected = true
-  }
-
-  emit(isIntersecting) {
-    this.callback([{ isIntersecting, target: this.elements[0] }])
-  }
-}
 
 const React = {
   Fragment: Symbol('Fragment'),
@@ -56,6 +33,9 @@ const React = {
   useEffect(effect) {
     pendingEffects.push(effect)
   },
+  useMemo(compute) {
+    return compute()
+  },
   useSyncExternalStore(_subscribe, getSnapshot) {
     return getSnapshot()
   },
@@ -82,7 +62,6 @@ globalThis.window = {
     },
   },
 }
-globalThis.IntersectionObserver = FakeIntersectionObserver
 
 await import('../client.js')
 
@@ -548,16 +527,14 @@ test('an overlapping closed block keeps the open drawer native rows visible', ()
 })
 
 test('an opened drawer stays open when the block leaves the viewport', () => {
-  observers.length = 0
   const uuid = randomUUID()
   const { definition, component } = createHarness(configRefs())
   let tree = renderBlock(component, definition, uuid, [1])
   headerOf(tree).props.onClick()
   tree = renderBlock(component, definition, uuid, [1])
   assert.equal(headerOf(tree).props['aria-expanded'], true)
-  // No viewport observer is installed, so scrolling the block away (or any
-  // focus change outside the drawer) cannot collapse it.
-  assert.equal(observers.length, 0)
+  // The plugin installs no viewport observer, so scrolling the block away (or
+  // any focus change outside the drawer) cannot collapse it.
   tree = renderBlock(component, definition, uuid, [1])
   assert.equal(headerOf(tree).props['aria-expanded'], true)
   assert.equal(blockOf(tree).props['data-css-compact-open'], 'true')
@@ -806,4 +783,59 @@ test('refreshes the hide plan when a group changes members without new entries',
   })
   tree = render()
   assert.match(styleOf(tree), /\[data-chat-group-key="g-one"\]/)
+})
+
+test('keeps the keyboard focus ring on the block header', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const tree = renderBlock(component, definition, uuid, [1, 2, 3])
+  const header = headerOf(tree)
+  assert.equal(header.props.style.outline, undefined)
+  assert.match(styleOf(tree), /\.css-compact-header:focus-visible\{outline:2px solid/)
+  assert.equal(header.props['aria-label'].includes('label'), false)
+})
+
+test('tolerates an invalid summary timestamp in the block node', () => {
+  const { definition } = createHarness(configRefs())
+  const uuid = randomUUID()
+  const start = { type: 'compaction/start', seq: 10, time: 1000, data: { compactionId: uuid, turn: 1 } }
+  const summary = {
+    type: 'compaction/summary',
+    seq: 11,
+    time: 'not-a-date',
+    data: {
+      compactionId: uuid,
+      summary: [{ type: 'text', text: 's' }],
+      shadowedSeqs: [1],
+      shadowedRange: { start: 1, end: 1 },
+      shadowedTokenCount: 5,
+    },
+  }
+  let state = definition.start({}, { event: start })
+  state = definition.update({ state }, { event: summary })
+  const node = definition.buildViewNode({
+    key: `k-${uuid}`,
+    kind: 'css-compact-block',
+    id: uuid,
+    state,
+    start: { event: start, location: { kind: 'session' } },
+    matches: [{ event: start }, { event: summary }],
+  })
+  assert.equal(node.data.compact_time, '')
+})
+
+test('recomputes the hide plan when the node store has no values() array', () => {
+  const uuid = randomUUID()
+  const { definition, component } = createHarness(configRefs())
+  const node = buildNode(uuid, [1, 2, 3], definition)
+  const nodes = makeNodes()
+  nodes.delete('k-old-block')
+  nodes.set('block-main', node)
+  const order = [...nodes.keys()]
+  const render = () => renderBlock(component, definition, uuid, [1, 2, 3], { node, nodes, order })
+  let tree = render()
+  assert.match(styleOf(tree), /\[data-chat-node-key="k-user"\]/)
+  nodes.set('k-user', { ...nodes.get('k-user'), anchorSeq: 9 })
+  tree = render()
+  assert.doesNotMatch(styleOf(tree), /\[data-chat-node-key="k-user"\]/)
 })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "CSS compact",
-    "description": "Folds compacted conversation spans into clickable <block> drawers whose UUID-bearing header shows compaction time, round count, and token count. Opening a block reveals the native DSH Chat rows below the header, inside the block; clicking the header again collapses it. The maximum number of drawers open at once per conversation is set under Plugins → CSS compact → Configure. Registers two model tools, get_all_blocks and find_block_before (with a result-line cap), and injects no prompts. Disabling the plugin removes the fold and restores the original messages without rewriting the session log."
+    "description": "Folds compacted conversation spans into clickable <block> drawers whose UUID-bearing header shows compaction time, round count, and token count. Opening a block reveals the native DSH Chat rows below the header, inside the block; clicking the header again collapses it. The maximum number of drawers open at once per conversation is set under Plugins → CSS compact → Configure. Registers three model tools, get_all_blocks, find_block_before and get_block_lines (with character budgets), and injects no prompts. Disabling the plugin removes the fold and restores the original messages without rewriting the session log."
   }
 }

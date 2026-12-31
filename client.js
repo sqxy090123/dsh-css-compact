@@ -154,8 +154,8 @@ window.__ModuleLoader__.load({
         const next = readSettings()
         const changed = next.maxOpenDrawers !== settings.maxOpenDrawers
         settings = next
-        defaultSnapshot = makeSnapshot([])
         if (!changed) return
+        defaultSnapshot = makeSnapshot([])
         for (const [sessionId, state] of sessions) {
           let openOrder = state.openOrder
           if (openOrder.length > settings.maxOpenDrawers) {
@@ -266,6 +266,7 @@ window.__ModuleLoader__.load({
         if (Number.isSafeInteger(data.shadowedRange?.start) && data.shadowedRange.start < firstShadowed) {
           firstShadowed = data.shadowedRange.start
         }
+        const compactTime = new Date(summary.time)
         return {
           key: context.key,
           kind: NODE_KIND,
@@ -280,7 +281,7 @@ window.__ModuleLoader__.load({
           visibility: 'visible',
           data: {
             uuid: state.compactionId,
-            compact_time: new Date(summary.time).toISOString(),
+            compact_time: Number.isNaN(compactTime.getTime()) ? '' : compactTime.toISOString(),
             used_token: Number.isFinite(data.shadowedTokenCount) ? data.shadowedTokenCount : 0,
             shadowedSeqs,
             shadowedRange: Number.isSafeInteger(data.shadowedRange?.start)
@@ -509,7 +510,7 @@ window.__ModuleLoader__.load({
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit',
-            hour12: false,
+            hourCycle: 'h23',
           })
         }
         return cachedTimeFormatter.format(date)
@@ -620,27 +621,35 @@ window.__ModuleLoader__.load({
       if (Array.isArray(order) && nodes !== undefined) {
         const values = nodeValues(nodes)
         const groupMembers = groupMemberArrays(groupedView, groupedEntries)
-        const entry = sessionPlanCache.get(order)
-        if (entry !== undefined
-          && entry.nodes === nodes
-          && entry.values === values
-          && entry.openOrder === openOrder
-          && entry.groupedView === groupedView
-          && entry.groupedEntries === groupedEntries
-          && sameMemberArrays(entry.groupMembers, groupMembers)) {
-          const cached = entry.styleByUuid.get(uuid)
-          if (cached !== undefined) return cached
+        if (values !== undefined) {
+          const entry = sessionPlanCache.get(order)
+          if (entry !== undefined
+            && entry.nodes === nodes
+            && entry.values === values
+            && entry.openOrder === openOrder
+            && entry.groupedView === groupedView
+            && entry.groupedEntries === groupedEntries
+            && sameMemberArrays(entry.groupMembers, groupMembers)) {
+            const cached = entry.styleByUuid.get(uuid)
+            if (cached !== undefined) return cached
+          } else {
+            const styleByUuid = buildSessionPlan(order, nodes, openOrder, groupedView, groupedEntries)
+            sessionPlanCache.set(order, {
+              nodes,
+              values,
+              openOrder,
+              groupedView,
+              groupedEntries,
+              groupMembers,
+              styleByUuid,
+            })
+            const cached = styleByUuid.get(uuid)
+            if (cached !== undefined) return cached
+          }
         } else {
+          // Without a live values() array identity there is no cheap freshness
+          // signal, so skip the cache instead of risking a stale plan.
           const styleByUuid = buildSessionPlan(order, nodes, openOrder, groupedView, groupedEntries)
-          sessionPlanCache.set(order, {
-            nodes,
-            values,
-            openOrder,
-            groupedView,
-            groupedEntries,
-            groupMembers,
-            styleByUuid,
-          })
           const cached = styleByUuid.get(uuid)
           if (cached !== undefined) return cached
         }
@@ -944,16 +953,18 @@ window.__ModuleLoader__.load({
           order, nodes, snapshot.openOrder, groupedView, groupedEntries, uuid, open, data,
         )
 
-        const blockRef = React.useRef(null)
         // Group membership updates (a member joining or leaving a step-process
         // group) can arrive without a new order array; subscribe to every group.
-        const groupKeys = []
-        if (Array.isArray(groupedEntries)) {
-          for (const entry of groupedEntries) {
-            if (entry !== undefined && entry !== null && entry.kind === 'group') groupKeys.push(entry.key)
+        const groupKeys = React.useMemo(() => {
+          const keys = []
+          if (Array.isArray(groupedEntries)) {
+            for (const entry of groupedEntries) {
+              if (entry !== undefined && entry !== null && entry.kind === 'group') keys.push(entry.key)
+            }
           }
-        }
-        const groupKeySignature = groupKeys.join('\u0001')
+          return keys
+        }, [groupedEntries])
+        const groupKeySignature = React.useMemo(() => groupKeys.join('\u0001'), [groupKeys])
         const groupKeysRef = React.useRef(groupKeys)
         groupKeysRef.current = groupKeys
         const [, bumpGroupRevision] = React.useState(0)
@@ -995,7 +1006,6 @@ window.__ModuleLoader__.load({
         const usedToken = block?.used_token ?? data.used_token ?? 0
         const headerAriaLabel = [
           safeT(t, open ? 'collapse' : 'expand'),
-          safeT(t, 'label'),
           formatTime(compactTime),
           safeT(t, 'round', { count: round }),
           safeT(t, 'tokens', { count: usedToken }),
@@ -1038,7 +1048,6 @@ window.__ModuleLoader__.load({
             font: 'inherit',
             textAlign: 'left',
             cursor: 'pointer',
-            outline: 'none',
           },
         },
         h('span', {
@@ -1085,7 +1094,6 @@ window.__ModuleLoader__.load({
         return h(React.Fragment, null,
           h('style', { 'data-css-compact-style': uuid }, styleText),
           h('div', {
-            ref: blockRef,
             'data-css-compact-block': uuid,
             'data-css-compact-open': open ? 'true' : 'false',
             role: 'group',
