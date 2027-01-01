@@ -440,6 +440,15 @@ test('get_block_lines returns a line window and validates its bounds', async () 
   assert.equal(tail.lines.length, 2)
   assert.equal(tail.to, 5)
   assert.equal(tail.truncated, false)
+  const empty = JSON.parse(await linesTool.execute({ uuid: id, from: 500, to: 500 }, exec))
+  assert.deepEqual(empty, {
+    lines: [],
+    totalLines: 5,
+    from: 500,
+    to: 5,
+    truncated: false,
+    empty: true,
+  })
   assert.equal(await linesTool.execute({ uuid: id, from: 0, to: 2 }, exec), '400: from and to must be positive integers.')
   assert.equal(await linesTool.execute({ uuid: id, from: 5, to: 2 }, exec), '400: from must not be greater than to.')
   assert.equal(
@@ -556,6 +565,10 @@ test('get_block_lines pages inside a long line with line_offset', async () => {
   assert.equal(next.lines[0].textOffset, hit.textOffset + 400)
   assert.equal(next.lines[0].text.startsWith('…'), true)
   assert.equal(
+    await linesTool.execute({ uuid: id, from: 1, to: 2, line_offset: 10 }, exec),
+    '400: line_offset requires from === to.',
+  )
+  assert.equal(
     await linesTool.execute({ uuid: id, from: 1, to: 1, line_offset: -1 }, exec),
     '400: line_offset must be a non-negative integer.',
   )
@@ -628,4 +641,14 @@ test('tolerates an invalid compaction timestamp', () => {
     summaryEvent(3, randomUUID(), [1], 50, 'not-a-date'),
   ])
   assert.equal(state.blocks[0].compact_time, '')
+})
+
+test('flattens tool-result content blocks defensively', () => {
+  const text = messageText({
+    content: [
+      { type: 'tool-result', content: [{ type: 'text', text: 'nested result' }] },
+      { type: 'tool-result', content: 'plain result' },
+    ],
+  })
+  assert.equal(text, 'nested result\nplain result')
 })

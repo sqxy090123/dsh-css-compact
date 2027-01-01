@@ -534,7 +534,7 @@ window.__ModuleLoader__.load({
         // viewport are laid out and painted; off-screen rows stay skipped.
         contentSelector === '' ? '' : `${contentSelector}{content-visibility:auto;contain-intrinsic-size:auto 120px}`,
         `${blockSelector} .css-compact-header:hover{background:var(--dsw-alias-bg-layer-2)}`,
-        `${blockSelector} .css-compact-header:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}`,
+        `${blockSelector} .css-compact-header:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, currentColor);outline-offset:-2px}`,
         `${blockSelector} .css-compact-header:active{background:var(--dsw-alias-bg-layer-2)}`,
       ].filter(Boolean).join('\n')
     }

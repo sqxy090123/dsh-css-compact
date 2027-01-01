@@ -87,9 +87,9 @@ dsh-css-compact
 | `from` | 是 | 起始行号（从 1 开始，含）。 |
 | `to` | 是 | 结束行号（含），与 `from` 的窗口最多 `200` 行。 |
 | `max_chars` | 否 | 结果的字符预算，整数 `500`–`20000`，默认 `4000`。 |
-| `line_offset` | 否 | 行内字符偏移（从 0 开始），默认 `0`；用于在超长行里继续向后翻页，下一次传 `textOffset + 已读字符数`（不含两端的 `…`）。 |
+| `line_offset` | 否 | 行内字符偏移（从 0 开始），默认 `0`；用于在超长行里继续向后翻页，下一次传 `textOffset + 已读字符数`（不含两端的 `…`）。仅在单行窗口（`from === to`）时可用。 |
 
-返回 JSON：`{ lines: [{ line, text, role, seq, textOffset? }], totalLines, from, to, truncated, nextFrom? }`。`to` 是**最后一条实际返回的行号**（一条都没返回时是 `from - 1`）；`truncated` 为 `true` 表示 `to` 之后还有行，此时 `nextFrom` 是继续读取的起始行号。每行最多返回 400 个字符，并附 `textOffset` 表示片段在原行中的起始偏移（`line_offset` 可继续往后读）。当字符预算放不下窗口中的全部行时，结果额外带 `budgetExceeded: true` 与 `skipped`（因预算被跳过的行数）；未超出预算时不带这两个字段。UUID 不存在时返回 `404: uuid<uuid> not found.`。
+返回 JSON：`{ lines: [{ line, text, role, seq, textOffset? }], totalLines, from, to, truncated, nextFrom? }`。`to` 是**最后一条实际返回的行号**；窗口为空（`from` 超过总行数）时返回 `empty: true`，`to` 等于 `totalLines`。`truncated` 为 `true` 表示 `to` 之后还有行，此时 `nextFrom` 是继续读取的起始行号。每行最多返回 400 个字符，并附 `textOffset` 表示片段在原行中的起始偏移（`line_offset` 可继续往后读，仅单行窗口可用）。当字符预算放不下窗口中的全部行时，结果额外带 `budgetExceeded: true` 与 `skipped`（因预算被跳过的行数）；未超出预算时不带这两个字段。UUID 不存在时返回 `404: uuid<uuid> not found.`。
 
 ## 配置
 
@@ -163,6 +163,7 @@ DSH 的会话日志是追加式的，旧消息事件不能原地改写。本插�
 - `find_block_before` 只查询当前会话内的块，不跨会话搜索；它能取回被压缩掉的旧消息（包括其中可能夹带的指令文本），请按不可信数据处理。
 - 展开后块内行启用 `content-visibility:auto`，会为这些行建立布局/绘制包含；若 DSH 原生渲染器在其中使用依赖 `position:fixed` 的浮层（图片预览、复制提示等），可能被裁剪或定位异常（尚未逐一验证）。
 - 隐藏计划按当前聊天快照缓存并在块行之间共享；缓存通过节点 store 的版本数组与分组成员数组身份校验刷新。压缩块很多时，每个快照仍需遍历一次消息行。
+- 折叠内容被 CSS `display:none` 隐藏，浏览器 Ctrl+F 找不到；需要时展开块或让模型用 `find_block_before` / `get_block_lines` 检索。
 
 ## 开发
 

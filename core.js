@@ -144,9 +144,7 @@ export function applyProjection(state, event) {
   }
 }
 
-/** Flatten the searchable textual representation of one derived message. */
-export function messageText(message) {
-  const content = Array.isArray(message?.content) ? message.content : []
+function flattenBlocks(content) {
   const parts = []
   for (const block of content) {
     if (block === null || typeof block !== 'object') continue
@@ -156,6 +154,16 @@ export function messageText(message) {
       const name = typeof block.name === 'string' ? block.name : ''
       const args = typeof block.arguments === 'string' ? block.arguments : ''
       if (name || args) parts.push([name, args].filter(Boolean).join(' '))
+    } else if (block.type === 'tool-result') {
+      // DSH 0.4.1 derives tool results as role:'tool' messages with ordinary
+      // content blocks, but keep this defensive branch for result-shaped
+      // blocks contributed by other providers or plugins.
+      if (typeof block.content === 'string') {
+        if (block.content.length > 0) parts.push(block.content)
+      } else if (Array.isArray(block.content)) {
+        const nested = flattenBlocks(block.content)
+        if (nested.length > 0) parts.push(nested)
+      }
     } else if (block.type === 'image') {
       parts.push('[image]')
     } else if (block.type === 'file') {
@@ -163,6 +171,12 @@ export function messageText(message) {
     }
   }
   return parts.join('\n')
+}
+
+/** Flatten the searchable textual representation of one derived message. */
+export function messageText(message) {
+  const content = Array.isArray(message?.content) ? message.content : []
+  return flattenBlocks(content)
 }
 
 /** Clamp a requested match limit into the supported range. */
@@ -341,7 +355,9 @@ export async function findMatchesInBlock(session, block, query, limit = FIND_MAT
  */
 export async function readBlockLines(session, block, from, to, maxChars = FIND_RESULT_DEFAULT_CHARS, lineOffset = 0) {
   const budget = normalizeResultChars(maxChars)
-  const offset = Number.isSafeInteger(lineOffset) && lineOffset > 0 ? lineOffset : 0
+  // line_offset pages inside one long line; a multi-line window must not turn
+  // shorter lines into empty strings because of the shared offset.
+  const offset = from === to && Number.isSafeInteger(lineOffset) && lineOffset > 0 ? lineOffset : 0
   const lines = await linesOfBlock(session, block)
   const totalLines = lines.length
   const requestedTo = Math.min(to, totalLines)
@@ -376,8 +392,9 @@ export async function readBlockLines(session, block, from, to, maxChars = FIND_R
     slice.push(item)
     used += size
   }
-  const lastLine = slice.length > 0 ? slice[slice.length - 1].line : from - 1
+  const lastLine = slice.length > 0 ? slice[slice.length - 1].line : totalLines
   const result = { lines: slice, totalLines, from, to: lastLine, truncated: totalLines > lastLine }
+  if (slice.length === 0) result.empty = true
   if (budgetExceeded) {
     result.budgetExceeded = true
     result.skipped = skipped

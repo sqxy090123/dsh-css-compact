@@ -792,6 +792,7 @@ test('keeps the keyboard focus ring on the block header', () => {
   const header = headerOf(tree)
   assert.equal(header.props.style.outline, undefined)
   assert.match(styleOf(tree), /\.css-compact-header:focus-visible\{outline:2px solid/)
+  assert.match(styleOf(tree), /var\(--dsw-alias-brand-primary, currentColor\)/)
   assert.equal(header.props['aria-label'].includes('label'), false)
 })
 

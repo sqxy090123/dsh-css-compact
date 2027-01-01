@@ -4,7 +4,7 @@ GitHub 仓库：<https://github.com/sqxy090123/dsh-css-compact>
 
 npm 包名：`dsh-css-compact`
 
-> 当前状态：`dsh-css-compact@0.2.5` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.5`）。0.2.5 修复双审计发现的问题：`get_block_lines` 的 `to`/`nextFrom` 语义与行内翻页、plan 缓存回退、焦点环、无效时间戳、并发读缓存与 CI 权限等；详见 `latest_update.md`。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
+> 当前状态：`dsh-css-compact@0.2.6` 已发布到 npm（<https://www.npmjs.com/package/dsh-css-compact>，`latest = 0.2.6`）。0.2.6 修复焦点环变量回退、`line_offset` 单行限制、空窗口语义，并精简工具定义字符数；详见 `latest_update.md`。发布工作流为 `.github/workflows/build.yml`，使用 npm trusted publishing（OIDC，不再使用 `NPM_TOKEN` secret）。
 
 ## 发布前检查
 
